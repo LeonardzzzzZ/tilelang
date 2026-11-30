@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-11-30 16:15:57
-# 用例总数: 193
+# 生成时间: 2026-11-30 17:34:37
+# 用例总数: 204
 #   dsa/test_dsa.py: 21
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
@@ -12,7 +12,7 @@
 #   mixed_triton_tilelang/test_mixed_deployment.py: 7
 #   mla/test_mla.py: 19
 #   mla/test_mla_baseline.py: 3
-#   qsa/test_qsa.py: 17
+#   qsa/test_qsa.py: 28
 #   qsa/test_qsa_baseline.py: 4
 #
 # 使用说明 (本文件可直接编辑):
@@ -200,18 +200,29 @@ qsa/test_qsa.py::test_qsa_correctness[qsa_t1_kv4]
 qsa/test_qsa.py::test_qsa_correctness[qsa_t3_kv8]
 qsa/test_qsa.py::test_qsa_correctness[qsa_t16_kv2048]
 qsa/test_qsa.py::test_qsa_correctness[qsa_t64_kv4096]
-qsa/test_qsa.py::test_qsa_correctness[qsa_t128_kv65536]
-qsa/test_qsa.py::test_qsa_correctness[qsa_t4096_kv32768]
-qsa/test_qsa.py::test_qsa_correctness[qsa_t128_kv65536_dyn]
-qsa/test_qsa.py::test_qsa_correctness[qsa_t4096_kv32768_dyn]
-qsa/test_qsa.py::test_qsa_correctness[qsa_t256_kv8192]
 qsa/test_qsa.py::test_qsa_correctness[qsa_t4096_kv32768_aic32]
 qsa/test_qsa.py::test_qsa_correctness[qsa_t16_kv2048_aic36]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b1_t1_skv24576]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b1_t1_skv262144]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b1_t1_skv1048576]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b1_t4096_skv32768]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b1_t4096_skv262144]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b1_t4096_skv1048576]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b1_t32768_skv32768]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b32_t32_skv786464]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b128_t128_skv3145728]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b4_t16384_skv262144]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b3_t30_skv122886]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b3_t7168_skv229376]
+qsa/test_qsa.py::test_qsa_correctness[qsa_b3_t6_skv3145728]
 qsa/test_qsa.py::test_dynamic_shape_reuse
+qsa/test_qsa.py::test_requests_dynamic_reuse
 qsa/test_qsa.py::test_two_tile_handoff
-qsa/test_qsa.py::test_qsa_perf[qsa_t128_kv65536]
-qsa/test_qsa.py::test_qsa_perf[qsa_t4096_kv32768]
-qsa/test_qsa.py::test_qsa_perf[qsa_t4096_kv32768_dyn]
+qsa/test_qsa.py::test_qsa_perf[qsa_b1_t1_skv1048576]
+qsa/test_qsa.py::test_qsa_perf[qsa_b1_t4096_skv1048576]
+qsa/test_qsa.py::test_qsa_perf[qsa_b1_t32768_skv32768]
+qsa/test_qsa.py::test_qsa_perf[qsa_b128_t128_skv3145728]
+qsa/test_qsa.py::test_qsa_perf[qsa_b3_t30_skv122886]
 qsa/test_qsa_baseline.py::test_qsa_perf_vs_gbsa[qsa_gbsa_t16_kv2048]
 qsa/test_qsa_baseline.py::test_qsa_perf_vs_gbsa[qsa_gbsa_t128_kv65536]
 qsa/test_qsa_baseline.py::test_qsa_perf_vs_gbsa[qsa_gbsa_t4096_kv32768]

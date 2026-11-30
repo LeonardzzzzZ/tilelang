@@ -253,8 +253,15 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 - 契约(Qwen3.8-Flash-Next 固定):24 Q 头 / 2 KV 头 / 组 12 / head_dim 256 /
   scale 0.0625 / BF16 输入输出 / FP32 累加 / 4-token 稀疏单元 /
   逻辑宽度 2051 / 物理宽度 2176 / 3 级流水。
-- shape 边界:`tokens ∈ [1, 262144]`,`kv ∈ [4, 4194301]`(int32 GM 偏移上限);
+- 单一打包视图边界:`tokens ∈ [1, 262144]`,`kv ∈ [4, 4194301]`(int32 GM 偏移上限);
   `aic_count ∈ (28, 32, 36)`,默认 28(匹配测试卡);动态模式一次编译多 shape 复用。
+- 泛化规格(多请求 varlen 打包,requests 形式,动态编译复用):
+  单请求 KV 长 `s_b ∈ [24K, 1M]`(24576~1,048,576),满足 `1 ≤ q_b ≤ s_b`;
+  批量 `B ∈ [1, 128]`(单请求/等长批量/不等长混合,允许非 4 对齐起点);
+  总查询行 `T = Σ q_b ∈ [1, 32K]`;总 KV 长 `S_kv = Σ s_b ∈ [24K, 4,194,301]`
+  (多请求打包可超 1M,受 int32 寻址上限与显存约束)。
+  实现:上游 compare_gbsa.selections 的 varlen 槽位生成(每行 causal 可见行
+  `visible = s_b-q_b+1+i`,`min(512, visible//4)` 个升序整块 + 末尾残块)。
 - 精度规格:逐元素 `rtol = atol = 1e-2`(上游口径);双 tile 交接回归精确比对(0/0)。
 - 性能:msprof(上游 run.py 口径),30 预热/20 重复;`QSA_BENCH_BACKEND` 可换。
 
@@ -263,11 +270,13 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | 分组 | case |
 |---|---|
 | 契约下界/残块 | `qsa_t1_kv4`、`qsa_t3_kv8` |
-| 上游 shape | `qsa_t16_kv2048`(small)、`qsa_t64_kv4096`、`qsa_t128_kv65536`(decode, perf)、`qsa_t4096_kv32768`(prefill, perf) |
-| 动态 shape | `qsa_t128_kv65536_dyn`、`qsa_t4096_kv32768_dyn`(perf) |
-| 中等规模 | `qsa_t256_kv8192` |
+| 上游 shape | `qsa_t16_kv2048`(small)、`qsa_t64_kv4096` |
 | aic 覆盖 | `qsa_t4096_kv32768_aic32`(上游默认)、`qsa_t16_kv2048_aic36` |
-| 独立用例 | `test_dynamic_shape_reuse`(动态 kernel 跨 shape)、`test_two_tile_handoff`(精确比对) |
+| 单请求 decode | `qsa_b1_t1_skv24576`(s_b 下界 24K)、`qsa_b1_t1_skv262144`(256K)、`qsa_b1_t1_skv1048576`(1M 上界, perf) |
+| 单请求 prefill | `qsa_b1_t4096_skv32768`、`qsa_b1_t4096_skv262144`、`qsa_b1_t4096_skv1048576`(perf)、`qsa_b1_t32768_skv32768`(T=32K 上限, perf) |
+| 等长批量 | `qsa_b32_t32_skv786464`(B=32)、`qsa_b128_t128_skv3145728`(B=128 上限, perf)、`qsa_b4_t16384_skv262144`(prefill B=4) |
+| 不等长混合(非 4 对齐) | `qsa_b3_t30_skv122886`(上游 C03, perf)、`qsa_b3_t7168_skv229376`(混合 prefill)、`qsa_b3_t6_skv3145728`(超 1M 总量) |
+| 独立用例 | `test_dynamic_shape_reuse`(tokens/kv 动态复用)、`test_requests_dynamic_reuse`(requests 跨批量/单请求/混合)、`test_two_tile_handoff`(精确比对) |
 
 ## KDA 算子说明(kda)
 

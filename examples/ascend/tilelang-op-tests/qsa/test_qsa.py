@@ -43,9 +43,11 @@
 环境变量
     QSA_BENCH_BACKEND    性能计时 backend, 默认 msprof (上游 run.py 口径)
 
-shape 泛化用例表 (QSA_CASES) 当前为上游测试 shape 全量移植 (小/decode/prefill/
-    动态) + 边界补充 (契约下界、残块、aic 覆盖);
-    具体泛化规格确认后直接替换/扩充该表即可。
+shape 泛化用例表 (QSA_CASES) 支持两种形式:
+    a) tokens/kv 单一打包视图 (契约下界/上游回归 + aic 覆盖);
+    b) requests 多请求 varlen 打包 (泛化规格: s_b ∈ [24K,1M], B ∈ [1,128],
+       T ∈ [1,32K], S_kv ∈ [24K,4,194,301], 非 4 对齐起点, 动态编译复用);
+    性能用例标记 perf=True 的代表 shape 同时覆盖 decode/prefill/批量/混合。
 """
 
 import os
@@ -85,6 +87,12 @@ DEFAULT_AIC = 28        # 实际测试卡 28 cube 核 (上游命令行默认 32,
 PERF_WARMUP = 30        # 上游 run.py 口径
 PERF_REPEAT = 20
 
+# 泛化规格边界 (多请求 varlen 打包契约)
+REQ_BATCH_MAX = 128          # Batch B ∈ [1, 128]
+REQ_SB_MIN = 24576           # 单请求 KV 长度 s_b ∈ [24K, 1M] (24576 ~ 1,048,576)
+REQ_SB_MAX = 1048576
+REQ_T_MAX = 32768            # Query 总行数 T ∈ [1, 32K] (规格上限; kernel 寻址上限 262144)
+
 
 def compile_qsa(num_tokens, kv_length, *, dynamic_shape=False, aic_count=DEFAULT_AIC):
     """编译一个静态或动态 QSA kernel (固定 Qwen 契约, 自动调度关闭)."""
@@ -119,6 +127,37 @@ def gen_indices(total_q, total_kv, seed=0):
         ids = blocks.unsqueeze(1) * 4 + offsets.unsqueeze(0)
         indices[row, : n_blocks * 4] = ids.reshape(-1).to(torch.int32)
     return indices
+
+
+def gen_request_indices(requests, seed=0):
+    """按多请求 varlen 契约生成物理槽位索引 (上游 compare_gbsa.selections 复刻).
+
+    泛化规格 (Qwen 打包契约):
+        - 每个请求 ``(q_b, s_b)`` 满足 1 <= q_b <= s_b, s_b 为本请求独立 KV 段长;
+        - 请求按序压入打包 KV (段起点 start 累加, 允许非 4 对齐);
+        - 请求内第 i 行 (0..q_b-1) 的因果可见行数 visible = s_b - q_b + 1 + i
+          (只见本请求 KV 段内前 visible 行); 每行最多选 min(逻辑块数, visible//4)
+          个升序 4-token 整块 (绝对 GM 位置 = start + 4*块号 + 偏移), 末尾不足 4
+          的 tail 行作为残块紧跟其后 (保证每行覆盖至其 causal 边界)。
+    """
+    import random
+
+    rng = random.Random(seed)
+    total_q = sum(q for q, _ in requests)
+    slots = torch.full((total_q, PHYSICAL_TOP_K), -1, dtype=torch.int32)
+    lane = torch.arange(4, dtype=torch.int32)
+    row = start = 0
+    for q_b, s_b in requests:
+        for visible in range(s_b - q_b + 1, s_b + 1):
+            n, tail = divmod(visible, 4)
+            count = min(LOGICAL_TOP_K // 4, n)
+            selected = sorted(rng.sample(range(n), count))
+            blocks = torch.tensor(selected, dtype=torch.int32)
+            slots[row, : 4 * count] = (start + 4 * blocks[:, None] + lane).flatten()
+            slots[row, 4 * count : 4 * count + tail] = start + 4 * n + lane[:tail]
+            row += 1
+        start += s_b
+    return slots
 
 
 def split_indices(indices):
@@ -165,6 +204,22 @@ def make_inputs(total_q, total_kv, seed=0):
     return q, k, v, indices
 
 
+def make_request_inputs(requests, seed=0):
+    """按多请求契约生成打包输入 (上游 compare_gbsa.run_case 复刻).
+
+    返回打包 Q [T,24,256] / K,V [S_kv,2,256] / 槽位索引 [T,2176]
+    (T = Σ q_b, S_kv = Σ s_b; indices 由 gen_request_indices 生成)。
+    """
+    total_q = sum(q for q, _ in requests)
+    total_kv = sum(kv for _, kv in requests)
+    torch.manual_seed(seed)
+    q = torch.randn(total_q, NUM_HEADS, HEAD_DIM, device="npu", dtype=torch.bfloat16)
+    k = torch.randn(total_kv, NUM_KV_HEADS, HEAD_DIM, device="npu", dtype=torch.bfloat16)
+    v = torch.randn_like(k)
+    indices = gen_request_indices(requests, seed=seed).to("npu")
+    return q, k, v, indices
+
+
 def fill_contract_corners(indices, kv_length):
     """覆盖空选、短前缀与残块尾 (上游 testing.fill_contract_corners)."""
     assert indices.shape[1] == PHYSICAL_TOP_K
@@ -205,33 +260,60 @@ def _prepare_inputs(q, k, v, indices):
 
 
 # ---------------------------------------------------------------------------
-# 3. shape 泛化用例表
-#    TODO(shape 泛化规格): 当前为上游测试 shape 全量移植 + 边界补充, 规格确认后
-#    直接替换/扩充本表。字段说明:
-#        tokens / kv    packed 行数 / KV 行数 (tokens ∈ [1, 262144], kv ∈ [4, 4194301])
-#        dynamic        默认 False; True 时符号维度编译, 一次编译多 shape 复用
+# 3. shape 泛化用例表 (QSA_CASES)
+#    支持两种形式:
+#      a) tokens/kv  —— 单一打包视图 (上游 kernel 契约, 全行共享整段 KV):
+#              tokens ∈ [1, 262144], kv ∈ [4, 4194301]
+#      b) requests   —— 多请求 varlen 打包 (泛化规格, 上游 compare_gbsa 口径):
+#              每个请求 (q_b, s_b) 满足 1 <= q_b <= s_b, s_b ∈ [24K, 1M];
+#              批量 B ∈ [1, 128]; 总查询行 T ∈ [1, 32K];
+#              总 KV 长 S_kv = Σ s_b ∈ [24K, 4,194,301] (多请求可超 1M);
+#              请求按序压入打包 KV, 起点允许非 4 对齐; 动态编译一次多形状复用。
+#    公共字段:
+#        dynamic        默认 False; True 时符号维度编译 (requests 形式恒为动态)
 #        aic            持久 block 数, 默认 28 (匹配测试卡), 可选 28/32/36
 #        seed           随机数据种子, 默认 0
 #        perf           是否纳入性能用例, 默认 False
 # ---------------------------------------------------------------------------
 
 QSA_CASES = [
+    # ---- (a) 单一打包视图: 契约下界与上游回归 ----
     dict(tokens=1, kv=4),                          # 契约下界: 单 token / 最小 KV
     dict(tokens=3, kv=8),                          # 少 token, 空 tile / 残块路径
     dict(tokens=16, kv=2048),                      # 上游 small
     dict(tokens=64, kv=4096),                      # 上游 dynamic 复用目标 shape
-    dict(tokens=128, kv=65536, perf=True),         # 上游 decode 契约 (perf)
-    dict(tokens=4096, kv=32768, perf=True),        # 上游 prefill 契约 (perf)
-    dict(tokens=128, kv=65536, dynamic=True),      # decode 动态
-    dict(tokens=4096, kv=32768, dynamic=True, perf=True),  # prefill 动态 (perf)
-    dict(tokens=256, kv=8192),                     # 中等规模补充
     dict(tokens=4096, kv=32768, aic=32),           # 上游命令行默认 aic=32
     dict(tokens=16, kv=2048, aic=36),              # aic=36 覆盖
+
+    # ---- (b) 多请求 varlen 泛化 (动态编译, 单 kernel 覆盖) ----
+    # 单请求 decode: s_b 下界 / 中档 / 上界 (1M)
+    dict(requests=[(1, 24576)]),                   # decode, s_b=24K (规格下界)
+    dict(requests=[(1, 262144)]),                  # decode, s_b=256K
+    dict(requests=[(1, 1048576)], perf=True),    # decode, s_b=1M (规格上界, perf)
+    # 单请求 prefill (q_b <= s_b)
+    dict(requests=[(4096, 32768)]),                # prefill 小, S_kv=32K
+    dict(requests=[(4096, 262144)]),               # prefill 256K KV
+    dict(requests=[(4096, 1048576)], perf=True),  # prefill 1M KV (perf)
+    dict(requests=[(32768, 32768)], perf=True),   # T=32K 上限, q_b=s_b (perf)
+    # 等长批量 (decode / prefill)
+    dict(requests=[(1, 24577)] * 32),              # decode 批量 B=32, 等长
+    dict(requests=[(1, 24576)] * 128, perf=True), # B=128 上限, S_kv≈3.15M (perf)
+    dict(requests=[(4096, 65536)] * 4),            # prefill 等长批量 B=4
+    # 不等长混合打包 (非 4 对齐起点)
+    dict(requests=[(1, 24577), (14, 32770), (15, 65539)], perf=True),  # 上游 C03 (perf)
+    dict(requests=[(4096, 32768), (2048, 65536), (1024, 131072)]),  # 混合 prefill
+    dict(requests=[(1, 1048576), (2, 1048576), (3, 1048576)]),  # 多请求超 1M 总量
 ]
 
 
 def _case_id(cfg: dict) -> str:
-    parts = [f"t{cfg['tokens']}", f"kv{cfg['kv']}"]
+    if cfg.get("requests"):
+        reqs = cfg["requests"]
+        t = sum(q for q, _ in reqs)
+        s = sum(kv for _, kv in reqs)
+        parts = [f"b{len(reqs)}", f"t{t}", f"skv{s}"]
+    else:
+        parts = [f"t{cfg['tokens']}", f"kv{cfg['kv']}"]
     if cfg.get("dynamic"):
         parts.append("dyn")
     if cfg.get("aic", DEFAULT_AIC) != DEFAULT_AIC:
@@ -242,22 +324,62 @@ def _case_id(cfg: dict) -> str:
 def validate_case(cfg: dict) -> None:
     """静态校验 shape 配置满足 kernel 硬性约束, 不满足时给出中文报错."""
     tag = _case_id(cfg)
+    if cfg.get("aic", DEFAULT_AIC) not in SUPPORTED_AIC_COUNTS:
+        raise ValueError(
+            f"[{tag}] aic_count 仅支持 {SUPPORTED_AIC_COUNTS}, 当前 {cfg.get('aic')}"
+        )
+    if cfg.get("requests"):
+        reqs = cfg["requests"]
+        if not reqs:
+            raise ValueError(f"[{tag}] requests 列表不能为空")
+        if not 1 <= len(reqs) <= REQ_BATCH_MAX:
+            raise ValueError(
+                f"[{tag}] Batch B={len(reqs)} 超出规格范围 [1, {REQ_BATCH_MAX}]"
+            )
+        total_q = sum(q for q, _ in reqs)
+        total_kv = sum(kv for _, kv in reqs)
+        if not 1 <= total_q <= REQ_T_MAX:
+            raise ValueError(
+                f"[{tag}] 总查询行 T={total_q} 超出规格范围 [1, {REQ_T_MAX}]"
+            )
+        if not REQ_SB_MIN <= total_kv <= KV_MAX:
+            raise ValueError(
+                f"[{tag}] 总 KV 长 S_kv={total_kv} 超出规格范围 "
+                f"[{REQ_SB_MIN}, {KV_MAX}]"
+            )
+        for q_b, s_b in reqs:
+            if not (1 <= q_b <= s_b):
+                raise ValueError(f"[{tag}] 请求 (q_b={q_b}, s_b={s_b}) 需满足 1 <= q_b <= s_b")
+            if not REQ_SB_MIN <= s_b <= REQ_SB_MAX:
+                raise ValueError(
+                    f"[{tag}] 请求 s_b={s_b} 超出规格范围 [{REQ_SB_MIN}, {REQ_SB_MAX}]"
+                )
+        return
     tokens, kv = cfg["tokens"], cfg["kv"]
     if not 0 < tokens <= TOKENS_MAX:
         raise ValueError(f"[{tag}] tokens={tokens} 超出契约范围 [1, {TOKENS_MAX}] (int32 GM 偏移上限)")
     if not 4 <= kv <= KV_MAX:
         raise ValueError(f"[{tag}] kv={kv} 超出契约范围 [4, {KV_MAX}]")
-    if cfg.get("aic", DEFAULT_AIC) not in SUPPORTED_AIC_COUNTS:
-        raise ValueError(
-            f"[{tag}] aic_count 仅支持 {SUPPORTED_AIC_COUNTS}, 当前 {cfg.get('aic')}"
-        )
 
 
 _KERNEL_CACHE = {}
 
 
 def build_qsa_kernel(cfg: dict):
-    """编译 (并缓存) QSA kernel; 动态模式整个进程共享一个编译产物."""
+    """编译 (并缓存) QSA kernel; 动态模式整个进程共享一个编译产物.
+
+    requests 形式恒为动态编译 (上游 compare_gbsa 一次编译多形状复用),
+    kernel 编译占位 shape 与具体 requests 无关。
+    """
+    if cfg.get("requests"):
+        validate_case(cfg)
+        aic = cfg.get("aic", DEFAULT_AIC)
+        key = (None, None, True, aic)
+        if key not in _KERNEL_CACHE:
+            print(f"[compile] {_case_id(cfg)} (aic={aic}, dynamic=True, requests) ...")
+            _KERNEL_CACHE[key] = compile_qsa(1, 4, dynamic_shape=True, aic_count=aic)
+        return _KERNEL_CACHE[key]
+
     dynamic = bool(cfg.get("dynamic"))
     aic = cfg.get("aic", DEFAULT_AIC)
     key = (None if dynamic else cfg["tokens"], None if dynamic else cfg["kv"], dynamic, aic)
@@ -288,6 +410,15 @@ def npu_device():
     return torch.device("npu")
 
 
+def _make_case_inputs(cfg: dict):
+    """按用例形式分发输入生成 (requests 多请求 / tokens-kv 单一打包视图)."""
+    if cfg.get("requests"):
+        return make_request_inputs(cfg["requests"], seed=cfg.get("seed", 0))
+    q, k, v, indices = make_inputs(cfg["tokens"], cfg["kv"], seed=cfg.get("seed", 0))
+    fill_contract_corners(indices, cfg["kv"])
+    return q, k, v, indices
+
+
 def test_case_configs_satisfy_kernel_constraints():
     """静态校验 QSA_CASES 用例表满足 kernel 硬性约束 (无需 NPU, 秒级)."""
     assert QSA_CASES, "QSA_CASES 用例表不能为空"
@@ -302,8 +433,7 @@ def test_qsa_correctness(cfg, npu_device):
     判据 (逐元素): |out - ref| <= atol + rtol * |ref|, atol = rtol = 1e-2 (上游口径)。
     """
     kernel = build_qsa_kernel(cfg)
-    q, k, v, indices = make_inputs(cfg["tokens"], cfg["kv"], seed=cfg.get("seed", 0))
-    fill_contract_corners(indices, cfg["kv"])
+    q, k, v, indices = _make_case_inputs(cfg)
     expected = ref_sparse_gqa(q, k, v, indices)
     output = run_qsa(kernel, q, k, v, indices)
     torch.npu.synchronize()
@@ -312,8 +442,8 @@ def test_qsa_correctness(cfg, npu_device):
     max_abs = (out_f - ref_f).abs().max().item()
     assert torch.allclose(out_f, ref_f, rtol=1e-2, atol=1e-2), (
         f"QSA 数值超出容差: max_abs={max_abs:.4e} (atol=rtol=1e-2)\n"
-        f"  shape: tokens={cfg['tokens']}, kv={cfg['kv']}, "
-        f"dynamic={bool(cfg.get('dynamic'))}, aic={cfg.get('aic', DEFAULT_AIC)}"
+        f"  cfg={cfg}, dynamic={bool(cfg.get('dynamic'))}, "
+        f"aic={cfg.get('aic', DEFAULT_AIC)}"
     )
     print(f"[correctness] {_case_id(cfg)}: max_abs={max_abs:.4e} (atol=rtol=1e-2) PASS")
 
@@ -329,6 +459,23 @@ def test_dynamic_shape_reuse(npu_device):
         torch.npu.synchronize()
         torch.testing.assert_close(output.float(), expected, rtol=1e-2, atol=1e-2)
     print("[correctness] qsa_dynamic_reuse: 16:2048 与 64:4096 复用同一 kernel PASS")
+
+
+def test_requests_dynamic_reuse(npu_device):
+    """多请求 varlen 动态复用: 同一动态 kernel 跨不同批量/长度打包 (规格核心场景)."""
+    kernel = build_qsa_kernel(dict(requests=[(1, 24576)]))
+    batches = [
+        [(1, 262144)],                                   # 单请求 decode 大 KV
+        [(1, 24577), (14, 32770), (15, 65539)],          # 不等长混合 (非 4 对齐)
+        [(4096, 65536)] * 4,                             # 等长 prefill 批量
+    ]
+    for seed, requests in enumerate(batches):
+        q, k, v, indices = make_request_inputs(requests, seed=seed)
+        expected = ref_sparse_gqa(q, k, v, indices)
+        output = run_qsa(kernel, q, k, v, indices)
+        torch.npu.synchronize()
+        torch.testing.assert_close(output.float(), expected, rtol=1e-2, atol=1e-2)
+    print("[correctness] qsa_requests_dynamic_reuse: 单请求/混合/批量复用同一 kernel PASS")
 
 
 def test_two_tile_handoff(npu_device):
@@ -367,16 +514,19 @@ def test_qsa_perf(cfg, npu_device):
     (上游 run.py 口径); useful FLOPS = 4 · tokens · 24 · 256 · 有效槽位占比。
     """
     kernel = build_qsa_kernel(cfg)
-    q, k, v, indices = make_inputs(cfg["tokens"], cfg["kv"], seed=cfg.get("seed", 0))
-    fill_contract_corners(indices, cfg["kv"])
+    q, k, v, indices = _make_case_inputs(cfg)
     prepared = _prepare_inputs(q, k, v, indices)
     kernel(*prepared)  # 预热 (首次调用包含初始化)
     torch.npu.synchronize()
 
     backend = os.environ.get("QSA_BENCH_BACKEND", "msprof")
     ms = _bench_ms(lambda: kernel(*prepared), backend)
-    valid_slots = float((indices >= 0).sum()) / cfg["tokens"]
-    useful_flops = 4 * cfg["tokens"] * NUM_HEADS * HEAD_DIM * valid_slots
+    if cfg.get("requests"):
+        total_r = sum(q for q, _ in cfg["requests"])
+    else:
+        total_r = cfg["tokens"]
+    valid_slots = float((indices >= 0).sum()) / total_r
+    useful_flops = 4 * total_r * NUM_HEADS * HEAD_DIM * valid_slots
     tflops = useful_flops / (ms * 1e-3) / 1e12
     print(
         f"[perf][tilelang] {_case_id(cfg)}: {ms:.3f} ms | {tflops:.1f} useful TFLOPS "
