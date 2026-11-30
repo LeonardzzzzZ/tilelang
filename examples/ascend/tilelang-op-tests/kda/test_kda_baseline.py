@@ -1,0 +1,160 @@
+# -*- coding: utf-8 -*-
+"""KDA 性能基准: tilelang KDAChunkPrefill vs ops-transformer chunk_kda_fwd.
+
+对标算子: cann_ops_transformer (或 cann_ops_transformer_custom).ops.chunk_kda_fwd
+调用方式参照上游 bench_kda_ascendc_vs_tilelang.py (shakespearjia fork)。
+
+依赖: 服务器需安装 cann_ops_transformer (或 cann_ops_transformer_custom) 包。
+
+对标口径:
+    双侧接收相同的 packed [1, T, H, K] 输入和 cu_seqlens;
+    do_bench(msprof, 2 预热 / 5 重复, 上游 bench 脚本口径);
+    ratio = ascend_ms / tilelang_ms, > 1 表示 tilelang 更快。
+
+用法:
+    pytest kda/test_kda_baseline.py -v -s
+    KDA_GBSA_ROUNDS=3 KDA_GBSA_ASSERT_FASTER=1 pytest kda/test_kda_baseline.py -v -s
+"""
+
+import math
+import os
+import statistics
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+import pytest
+
+try:
+    import torch
+    from kda_prefill import (
+        ATTN_SCALE,
+        BLOCK_T,
+        DIM_K,
+        DT_LOWER_BOUND,
+        KDAChunkPrefill,
+    )
+except ImportError as exc:
+    pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
+
+from test_kda import (
+    KDA_CASES,
+    PERF_WARMUP,
+    PERF_REPEAT,
+    _case_id,
+    _randn_inputs,
+    _cu_seqlens_from_lengths,
+    validate_case,
+)
+
+GBSA_WARMUP = 2   # 上游 bench 脚本口径
+GBSA_REPEAT = 5
+TL_WARMUP = GBSA_WARMUP
+TL_REPEAT = GBSA_REPEAT
+
+# 性能基准 shape (上游 bench 的 15 个 shape, 挑代表性子集)
+BASELINE_CASES = [
+    cfg for cfg in KDA_CASES if cfg.get("total") in (1024, 2048, 4096, 16384, 32768)
+    and not cfg.get("varlen") and not cfg.get("perf")
+]
+BASELINE_IDS = [_case_id(c) for c in BASELINE_CASES]
+
+
+def _load_chunk_kda_fwd():
+    """加载 ops-transformer 的 chunk_kda_fwd (上游 _load_chunk_kda_fwd 同款)."""
+    for name in ("cann_ops_transformer", "cann_ops_transformer_custom"):
+        try:
+            module = __import__(f"{name}.ops", fromlist=["chunk_kda_fwd"])
+        except ModuleNotFoundError:
+            continue
+        fn = getattr(module, "chunk_kda_fwd", None)
+        if fn is not None:
+            return fn
+    raise ImportError("chunk_kda_fwd 未找到 (需安装 cann_ops_transformer 或 cann_ops_transformer_custom)")
+
+
+def _bench_ms(fn, backend="msprof"):
+    from tilelang.profiler import do_bench
+
+    return float(do_bench(fn, _n_warmup=GBSA_WARMUP, _n_repeat=GBSA_REPEAT, backend=backend, device=torch.device("npu"), early_stop_baseline=None))
+
+
+@pytest.fixture(scope="module")
+def npu_device():
+    pytest.importorskip("torch_npu")
+    if not torch.npu.is_available():
+        pytest.skip("Ascend NPU required")
+    return torch.device("npu")
+
+
+@pytest.mark.parametrize("cfg", BASELINE_CASES, ids=BASELINE_IDS)
+def test_kda_perf_vs_ascendc(cfg, npu_device):
+    """KDA 性能: tilelang vs ops-transformer chunk_kda_fwd.
+
+    双侧相同输入、相同 cu_seqlens; ratio > 1 表示 tilelang 更快。
+    """
+    if os.environ.get("KDA_GBSA_BASELINE", "1") == "0":
+        pytest.skip("KDA_GBSA_BASELINE=0")
+    try:
+        chunk_kda_fwd = _load_chunk_kda_fwd()
+    except ImportError as exc:
+        pytest.skip(f"未安装 cann_ops_transformer: {exc}")
+
+    validate_case(cfg)
+    total, num_seqs, heads = cfg["total"], cfg["num_seqs"], cfg["heads"]
+    seed = 20260808
+
+    print(f"\n[baseline] {_case_id(cfg)}: T={total}, N={num_seqs}, H={heads}")
+
+    inputs = _randn_inputs(npu_device, total, heads, seed)
+    q, k, v, raw_g, beta, a_log, dt_bias = inputs
+    seq_len = total // num_seqs
+    cu, cu_host = _cu_seqlens_from_lengths([seq_len] * num_seqs, npu_device)
+
+    op = KDAChunkPrefill(heads)
+
+    def tilelang_fn():
+        return op(q, k, v, raw_g, beta, a_log, dt_bias, cu_seqlens=cu)
+
+    def ascendc_fn():
+        return chunk_kda_fwd(
+            q, k, v, raw_g, beta, float(ATTN_SCALE),
+            A_log=a_log, dt_bias=dt_bias,
+            cu_seqlens=cu, cu_seqlens_cpu=cu_host,
+            layout="BSND", chunk_size=BLOCK_T,
+            safe_gate=True, lower_bound=DT_LOWER_BOUND,
+            use_gate_in_kernel=True, output_final_state=True,
+        )
+
+    tilelang_fn()
+    ascendc_fn()
+    torch.npu.synchronize()
+
+    rounds = max(1, int(os.environ.get("KDA_GBSA_ROUNDS", "1")))
+    tl_times, ac_times = [], []
+    for r in range(rounds):
+        if r % 2 == 0:
+            tl_ms = _bench_ms(tilelang_fn)
+            ac_ms = _bench_ms(ascendc_fn)
+        else:
+            ac_ms = _bench_ms(ascendc_fn)
+            tl_ms = _bench_ms(tilelang_fn)
+        tl_times.append(tl_ms)
+        ac_times.append(ac_ms)
+        if rounds > 1:
+            print(f"  round {r+1}/{rounds}: tilelang {tl_ms:.3f} ms | ascendc {ac_ms:.3f} ms | ratio {ac_ms/tl_ms:.2f}x")
+
+    tl = statistics.median(tl_times)
+    ac = statistics.median(ac_times)
+    ratio = ac / tl if tl > 0 else float("inf")
+    verdict = "tilelang faster" if ratio >= 1 else "ascendc faster"
+
+    print(f"[perf][tilelang] {_case_id(cfg)}: {tl:.3f} ms")
+    print(f"[perf][ascendc]  {_case_id(cfg)}: {ac:.3f} ms")
+    print(f"[perf][compare] {_case_id(cfg)}: ascendc / tilelang = {ratio:.2f}x ({verdict})")
+
+    assert tl > 0 and ac > 0
+    if os.environ.get("KDA_GBSA_ASSERT_FASTER", "0") == "1":
+        assert ratio > 1.0, f"tilelang KDA 未优于 ascendc: ratio={ratio:.2f}x"

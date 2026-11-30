@@ -1,16 +1,19 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-11-30 15:02:56
-# 用例总数: 178
+# 生成时间: 2026-11-30 15:27:07
+# 用例总数: 193
 #   dsa/test_dsa.py: 21
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
 #   gqa/test_gqa.py: 16
 #   kda/test_kda.py: 18
+#   kda/test_kda_baseline.py: 8
 #   mha/test_mha.py: 12
 #   mhc/test_mhc.py: 60
 #   mixed_triton_tilelang/test_mixed_deployment.py: 7
 #   mla/test_mla.py: 19
+#   mla/test_mla_baseline.py: 3
 #   qsa/test_qsa.py: 17
+#   qsa/test_qsa_baseline.py: 4
 #
 # 使用说明 (本文件可直接编辑):
 #   - 每行一个 pytest 节点 ID; 空行与 '#' 开头的注释行不执行;
@@ -83,6 +86,14 @@ kda/test_kda.py::test_kda_correctness[kda_t16384_n1_h96]
 kda/test_kda.py::test_kda_correctness[kda_t32768_n64_h48_1]
 kda/test_kda.py::test_kda_perf[kda_t16384_n1_h96]
 kda/test_kda.py::test_kda_perf[kda_t32768_n64_h48]
+kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t1024_n16_h12]
+kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t2048_n16_h48]
+kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t2048_n32_h24]
+kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t4096_n16_h12]
+kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t4096_n32_h24]
+kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t16384_n32_h24]
+kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t32768_n64_h48]
+kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t32768_n128_h12]
 mha/test_mha.py::test_case_configs_satisfy_kernel_constraints
 mha/test_mha.py::test_mha_correctness[mha_static_q128-k128]
 mha/test_mha.py::test_mha_correctness[mha_static_q256-k256]
@@ -181,6 +192,9 @@ mla/test_mla.py::test_mla_decode_variable_lengths
 mla/test_mla.py::test_mla_decode_all_invalid
 mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq32_kv4096_t512_sink]
 mla/test_mla.py::test_mla_decode_perf[mla_decode_b1_t128_tok512_p2]
+mla/test_mla_baseline.py::test_mla_prefill_perf_vs_ops[mla_baseline_sq16_kv1024_t128]
+mla/test_mla_baseline.py::test_mla_prefill_perf_vs_ops[mla_baseline_sq32_kv4096_t512]
+mla/test_mla_baseline.py::test_mla_prefill_perf_vs_ops[mla_baseline_sq128_kv8192_t512]
 qsa/test_qsa.py::test_case_configs_satisfy_kernel_constraints
 qsa/test_qsa.py::test_qsa_correctness[qsa_t1_kv4]
 qsa/test_qsa.py::test_qsa_correctness[qsa_t3_kv8]
@@ -198,3 +212,7 @@ qsa/test_qsa.py::test_two_tile_handoff
 qsa/test_qsa.py::test_qsa_perf[qsa_t128_kv65536]
 qsa/test_qsa.py::test_qsa_perf[qsa_t4096_kv32768]
 qsa/test_qsa.py::test_qsa_perf[qsa_t4096_kv32768_dyn]
+qsa/test_qsa_baseline.py::test_qsa_perf_vs_gbsa[small]
+qsa/test_qsa_baseline.py::test_qsa_perf_vs_gbsa[decode_32]
+qsa/test_qsa_baseline.py::test_qsa_perf_vs_gbsa[prefill_4k]
+qsa/test_qsa_baseline.py::test_qsa_perf_vs_gbsa[large_32k]

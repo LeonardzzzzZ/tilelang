@@ -140,6 +140,10 @@ pytest mla/test_mla.py -v -k "prefill"    # 只跑 prefill
 pytest mla/test_mla.py -v -k "decode"     # 只跑 decode
 pytest mla/test_mla.py -v -k "not perf"   # 跳过性能
 
+pytest kda/test_kda_baseline.py -v -s     # KDA vs ops-transformer (chunk_kda_fwd)
+pytest qsa/test_qsa_baseline.py -v -s     # QSA vs ops-transformer (GBSA)
+pytest mla/test_mla_baseline.py -v -s     # MLA prefill vs ops-transformer (sparse_flash_mla)
+
 pytest dsa/test_dsa.py -v -s              # DSA 全部用例 (回归 + 探针 + perf)
 pytest dsa/test_dsa.py -v -k "not perf"   # 跳过性能
 pytest dsa/test_dsa.py -v -k "vector_mask"  # 只跑 SIMD mask 探针
@@ -315,6 +319,19 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | Decode 正确性 | `b1_t64_tok256_p2`、`b2_t128_tok1024_p3_sink_int8`、`b1_t192_tok512_p8_fp8e4m3fn`、`b1_t128_tok512_p2`(perf)、`b1_t64_tok128_p2`(小)、`b4_t256_tok2048_p4_sink`(大) |
 | Decode 专项 | 变长 topk_length(零长度行)、全无效索引 |
 | 性能 | prefill 1 条 + decode 1 条 |
+
+### 性能基准(KDA / QSA / MLA)
+
+| 算子 | 基准脚本 | 对标算子 | 状态 |
+|---|---|---|---|
+| KDA | `kda/test_kda_baseline.py` | `cann_ops_transformer.ops.chunk_kda_fwd` | ✅ 可用(8 条用例) |
+| QSA | `qsa/test_qsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(4 条用例) |
+| MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` | ⚠️ 适配层待完成(tilelang 侧已正常计时) |
+
+- KDA 基准:上游 `bench_kda_ascendc_vs_tilelang.py` 调用方式,双侧相同输入,msprof 2/5
+- QSA 基准:上游 `compare_gbsa.py` 调用方式,GBSA 需 metadata,msprof 10/20
+- MLA 基准:ops 侧 `sparse_flash_mla` 使用 ori/cmp 双 cache + metadata,适配层需按实际版本调整
+- 三者均支持 `*_GBSA_ROUNDS`(多轮)和 `*_GBSA_ASSERT_FASTER`(验收断言)
 
 ### GBSA 性能基准(dsa/test_dsa_gbsa_baseline.py)
 
