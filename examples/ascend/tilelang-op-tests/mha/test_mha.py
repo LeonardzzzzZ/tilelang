@@ -44,9 +44,12 @@ kernel 约束 (不满足会在用例表中直接报错)
     MHA_BENCH_BACKEND    性能计时 backend, 默认 msprof_detail, 可换 wall 等
     MHA_BENCH_TORCH      性能用例是否附带 torch SDPA 基准, 默认 1 (开启)
 
-shape 泛化用例表 (MHA_CASES) 当前为占位集合, 覆盖
-    静态 小/中/大、28 核适配 (M tiles 为 28 的倍数)、动态 shape (含非对齐 q_len);
-    具体泛化规格确认后直接替换/扩充该表即可。
+shape 泛化用例表 (MHA_CASES) 按用户规格覆盖:
+    num_heads=1 (静态), head_dim=128 (静态), scaling=0.0884 (=1/sqrt(128), kernel 默认),
+    causal 无 (全量双向注意力), dropout=0; sq ∈ [128, 64k] (动态), T ∈ [128, 64k] 且
+    T%128==0 (动态); Q/K/V BF16 [sq|T, 128], O FP32 [sq, 128]。
+    sq 允许非 128 对齐 (动态路径), T 必须 128 对齐 (kernel 硬约束)。
+    静态编译 fixed q_len / 显式 num_blocks 等 kernel 能力归入 KERNEL_CONTRACT_CASES 回归。
 """
 
 import math
@@ -631,20 +634,43 @@ DEFAULT_ATOL = 5e-2  # 精度规格: 绝对容差
 PERF_WARMUP = 30    # 性能计时预热次数 (fork example_mha 口径)
 PERF_REPEAT = 500   # 性能计时重复次数 (fork example_mha 口径)
 
+# ---------------------------------------------------------------------------
+# MHA 形状泛化规格 (用户提供)
+#     num_heads=1 (静态), head_dim=128 (静态), scaling=0.0884 (=1/sqrt(128)),
+#     causal 无 (全量双向注意力), dropout=0;
+#     sq (Q 序列长度) ∈ [128, 64k] (动态, 允许非 128 对齐);
+#     T  (KV 序列长度) ∈ [128, 64k] 且 T % 128 == 0 (动态);
+#     Q/K/V BF16 [sq|T, 128], O FP32 [sq, 128]。
+#     kernel 硬约束: kv_len % BLOCK_KV == 0 (动态/静态); 动态 q_len 仅要求为正。
+# ---------------------------------------------------------------------------
+SQ_MIN = 128        # 规格 sq 下界
+SQ_MAX = 65536      # 规格 sq 上界 = 64k
+KV_MIN = 128        # 规格 T 下界
+KV_MAX = 65536      # 规格 T 上界 = 64k
+
 MHA_CASES = [
-    # -- 静态: 冒烟/小 shape (默认 num_blocks=None, 每 core 一个 M tile) --
-    dict(shapes=[(128, 128)]),     # M tiles=1
-    dict(shapes=[(256, 256)]),     # M tiles=2
-    dict(shapes=[(1024, 1024)]),   # M tiles=8
-    # -- 静态: fork 原始基准 shape --
-    dict(shapes=[(4096, 4096)], perf=True),          # M tiles=32
-    # -- 静态: 28 核适配 (M tiles 为 28 的倍数) --
-    dict(shapes=[(3584, 3584)]),                      # M tiles=28, 默认调度天然 28 核
-    dict(shapes=[(7168, 7168)], num_blocks=28, perf=True),  # M tiles=56, 每 block 2 tiles
-    # -- 动态: fork test_mha 的 dynamic 用例 (q_len 含非对齐 4097, kv 须对齐) --
-    dict(dynamic=True, shapes=[(4096, 128), (4097, 128), (4097, 256)]),
-    # -- 动态: 大 shape (一次编译, 多 shape 复用) --
+    # -- T 下界 (128): sq 小/中 + sq<T 非方阵 --
+    dict(dynamic=True, shapes=[(128, 128), (128, 1024), (1000, 128)]),
+    # -- 中档: 方形 + 非 128 对齐 sq (4097) --
+    dict(dynamic=True, shapes=[(4096, 4096), (4097, 4096), (4097, 8192)]),
+    # -- 大 shape: 双向非方阵 (sq<T 与 sq>T) --
+    dict(dynamic=True, shapes=[(8192, 16384), (16384, 8192)]),
+    # -- sq 上界附近: 非对齐 65535 (T=64k 对齐) --
+    dict(dynamic=True, shapes=[(65535, 65536)]),
+    # -- 性能 (大 shape, 64k×64k 上界) --
+    dict(dynamic=True, shapes=[(32768, 32768), (65536, 65536)], perf=True),
     dict(dynamic=True, shapes=[(4096, 4096), (7168, 7168)], perf=True),
+]
+
+# kernel 契约回归 (非泛化规格): 静态编译 fixed q_len / 显式 num_blocks 等 kernel
+# 固定能力 (fork smoke / 28 核适配), 规格外 (sq/T 为动态) 的回归验证。
+KERNEL_CONTRACT_CASES = [
+    dict(shapes=[(128, 128)]),                    # fork smoke: M tiles=1
+    dict(shapes=[(256, 256)]),                    # M tiles=2
+    dict(shapes=[(1024, 1024)]),                  # M tiles=8
+    dict(shapes=[(3584, 3584)]),                  # M tiles=28, 默认调度天然 28 核
+    dict(shapes=[(7168, 7168)], num_blocks=28),   # M tiles=56, 每 block 2 tiles (显式核数)
+    dict(dynamic=True, shapes=[(4096, 128), (4097, 128), (4097, 256)]),  # fork 动态用例
 ]
 
 
@@ -664,8 +690,13 @@ def _case_id(cfg: dict) -> str:
     return "_".join(parts).lower()
 
 
-def validate_case(cfg: dict) -> None:
-    """静态校验 shape 配置满足 kernel 硬性约束, 不满足时给出中文报错."""
+def validate_case(cfg: dict, spec: bool = True) -> None:
+    """静态校验 shape 配置满足 kernel 硬性约束; spec=True 时额外校验泛化规格.
+
+    泛化用例 (MHA_CASES) 必须落在规格内 (动态 sq ∈ [128,64k], T ∈ [128,64k] 且
+    T%128==0); 契约回归用例 (KERNEL_CONTRACT_CASES, 静态编译 fixed q_len / 显式
+    num_blocks 等) 传 spec=False 只验 kernel 硬约束。
+    """
     tag = _case_id(cfg)
     dynamic = bool(cfg.get("dynamic", False))
     shapes = cfg.get("shapes")
@@ -684,6 +715,17 @@ def validate_case(cfg: dict) -> None:
                 f"[{tag}] 静态模式 q_len={q_len} 必须能被 block_q={BLOCK_Q} 整除 "
                 f"(动态模式 dynamic=True 才允许非对齐 q_len)"
             )
+        if spec:
+            if not dynamic:
+                raise ValueError(f"[{tag}] 泛化规格要求 sq/T 为动态 (dynamic=True)")
+            if not SQ_MIN <= q_len <= SQ_MAX:
+                raise ValueError(
+                    f"[{tag}] sq={q_len} 超出规格范围 [{SQ_MIN}, {SQ_MAX}] (128..64k)"
+                )
+            if not KV_MIN <= kv_len <= KV_MAX:
+                raise ValueError(
+                    f"[{tag}] T={kv_len} 超出规格范围 [{KV_MIN}, {KV_MAX}] (128..64k)"
+                )
 
     nb = cfg.get("num_blocks")
     if nb is not None:
@@ -756,6 +798,7 @@ def _npu_available() -> bool:
 
 # 由用例表派生的 pytest 参数化数据 (需放在上面 helper 函数定义之后)
 CASE_IDS = [_case_id(c) for c in MHA_CASES]
+CONTRACT_IDS = [_case_id(c) for c in KERNEL_CONTRACT_CASES]
 PERF_CASES = [c for c in MHA_CASES if c.get("perf")]
 PERF_IDS = [_case_id(c) for c in PERF_CASES]
 
@@ -772,10 +815,44 @@ def npu_device():
 
 
 def test_case_configs_satisfy_kernel_constraints():
-    """静态校验 MHA_CASES 用例表满足 kernel 硬性约束 (无需 NPU, 秒级)."""
+    """静态校验 MHA_CASES 用例表满足 kernel 硬性约束与泛化规格 (无需 NPU, 秒级)."""
     assert MHA_CASES, "MHA_CASES 用例表不能为空"
     for cfg in MHA_CASES:
-        validate_case(cfg)
+        validate_case(cfg, spec=True)
+    for cfg in KERNEL_CONTRACT_CASES:
+        validate_case(cfg, spec=False)
+
+
+@pytest.mark.parametrize("cfg", KERNEL_CONTRACT_CASES, ids=CONTRACT_IDS)
+def test_mha_kernel_contract(cfg, npu_device):
+    """kernel 契约边界回归 (非泛化): 静态编译 fixed q_len / 显式 num_blocks 等
+    kernel 固定能力 (fork smoke / 28 核适配), 规格外边界验证."""
+    rtol = cfg.get("rtol", DEFAULT_RTOL)
+    atol = cfg.get("atol", DEFAULT_ATOL)
+    for q_len, kv_len in cfg["shapes"]:
+        kernel = build_mha_kernel(cfg, q_len, kv_len)
+        Q, K, V = make_inputs(q_len, kv_len, npu_device, cfg.get("seed", 42))
+        O = kernel(Q, K, V)
+        torch.npu.synchronize()
+
+        expected = ref_program(Q, K, V)
+        out_f, ref_f = O.cpu().float(), expected.cpu().float()
+        max_abs = (out_f - ref_f).abs().max().item()
+
+        assert torch.isfinite(out_f).all(), f"kernel 输出包含 NaN/Inf (q_len={q_len}, kv_len={kv_len})"
+        assert torch.allclose(out_f, ref_f, rtol=rtol, atol=atol), (
+            f"MHA 数值超出容差: 存在元素 |out-ref| > atol + rtol*|ref| "
+            f"(atol={atol:g}, rtol={rtol:g})\n"
+            f"  shape: q_len={q_len}, kv_len={kv_len}, "
+            f"out_dtype={cfg.get('out_dtype', 'float32')}, "
+            f"dynamic={bool(cfg.get('dynamic', False))}, "
+            f"num_blocks={cfg.get('num_blocks')}\n"
+            f"  max_abs_diff={max_abs:.4e}"
+        )
+        print(
+            f"[correctness] kernel_contract {_case_id(cfg)} q_len={q_len} kv_len={kv_len}: "
+            f"max_abs={max_abs:.4e} (atol={atol:g}, rtol={rtol:g}) PASS"
+        )
 
 
 @pytest.mark.parametrize("cfg", MHA_CASES, ids=CASE_IDS)

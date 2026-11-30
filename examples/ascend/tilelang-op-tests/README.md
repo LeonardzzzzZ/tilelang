@@ -223,25 +223,38 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 - 测试规格:`dtype=bfloat16`、`out_dtype=float32`(fork MHA 口径)、
   `atol = rtol = 5e-2`(MHA 规格,对齐 fork `rel<0.05` 判据口径),
   均由用例默认值承载,需变更时在单个 case 中显式指定。
+- **形状泛化规格**(用户提供):`num_heads=1`、`head_dim=128`(均静态),
+  `scaling=0.0884`(= `1/sqrt(128)`,kernel 默认)、无 causal(全量双向注意力)、
+  `dropout=0`;`sq ∈ [128, 64k]`(动态,允许非 128 对齐)、`T ∈ [128, 64k]` 且
+  `T % 128 == 0`(动态);输入 Q/K/V BF16 `[sq|T, 128]`,输出 O FP32 `[sq, 128]`。
 - 性能计时参数采用 fork 口径(`_n_warmup=30, _n_repeat=500`,msprof_detail),
   可选 torch SDPA 基准对比(`MHA_BENCH_TORCH=0` 关闭)。
 
 ### 用例分布(mha)
 
+> 泛化表 `MHA_CASES` 全部为**动态**用例 (规格要求 sq/T 动态),每 case 一组
+> shapes 共用一次编译产物,覆盖 T 下界 128、非 128 对齐 sq (1000/4097/65535)、
+> 双向非方阵、64k×64k 上界;静态编译 fixed q_len / 显式 `num_blocks` 等 kernel
+> 固定能力归入 `KERNEL_CONTRACT_CASES` 契约回归 (规格外)。
+
 | 分组 | case |
 |---|---|
-| 静态·小 shape | `mha_static_q128-k128`、`mha_static_q256-k256`、`mha_static_q1024-k1024` |
-| 静态·基准 | `mha_static_q4096-k4096`(fork 原始基准,M tiles=32) |
-| 静态·28 核适配 | `mha_static_q3584-k3584`(M tiles=28,默认调度天然 28 核)、`mha_static_q7168-k7168_nb28`(M tiles=56,每 block 2 tiles) |
-| 动态 shape | `mha_dyn_q4096-k128_q4097-k128_q4097-k256`(含非对齐 q_len,来自 fork test_mha)、`mha_dyn_q4096-k4096_q7168-k7168`(大 shape) |
+| T 下界 128 | `mha_dyn_q128-k128_q128-k1024_q1000-k128`(129≤T 下界、sq<T 与非对齐 sq=1000) |
+| 中档·方形+非对齐 | `mha_dyn_q4096-k4096_q4097-k4096_q4097-k8192` |
+| 大 shape·双向非方阵 | `mha_dyn_q8192-k16384_q16384-k8192`(sq<T 与 sq>T) |
+| sq 上界附近 | `mha_dyn_q65535-k65536`(非对齐 65535 / T=64k) |
+| perf·上界 | `mha_dyn_q32768-k32768_q65536-k65536`(64k×64k)、`mha_dyn_q4096-k4096_q7168-k7168` |
+| 契约回归(非泛化) | `test_mha_kernel_contract`:静态 smoke `q128-k128`/`q256-k256`/`q1024-k1024`、28 核适配 `q3584-k3584`、`q7168-k7168_nb28`(显式 num_blocks)、fork 动态用例 `q4096-k128_q4097-k128_q4097-k256` |
 
 #### MHA 性能对标(op-transformer flash_attn)
 
 - 脚本:`mha/test_mha_baseline.py` —— tilelang MHA vs `cann_ops_transformer.ops.flash_attn`,
-  7 个对齐点(单头 H=1 三档 + GQA 形态多 q head H=8/16 两档 + 大 KV 两档)。
+  6 个基准点镜像泛化规格:每组 shapes 双侧各跑一趟,tilelang 动态编译一次整组复用,
+  flash_attn 侧 BSND `[B=1, S, 1, D]`(规格 num_heads=1,与 tilelang 单头 kernel
+  一一对应)逐 shape metadata + 主算子。
 - 调用方式:先 `flash_attn_metadata(num_heads_q, num_heads_kv, head_dim=128, ...)` 生成
   metadata,再 `flash_attn(q, k, v, metadata=..., softmax_scale=1/sqrt(128), layout_*=BSND
-  , mask_mode=0)`,BSND `[B=1, S, H, 128]` 输入;tilelang 侧逐头复用同一编译 kernel。
+  , mask_mode=0)`,BSND `[B=1, S, H, 128]` 输入。
 - 求同:双侧同一份 BF16 输入、同一 softmax scale、`mask_mode=0`(全量注意力,对齐
   tilelang MHA 无因果 mask)。
 - 限制:`flash_attn` 仅 Ascend 950PR/950DT 支持(A3/A2/910 不支持),不可用时优雅 skip,
@@ -376,7 +389,7 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 
 | 算子 | 基准脚本 | 对标算子 | 状态 |
 |---|---|---|---|
-| MHA | `mha/test_mha_baseline.py` | `cann_ops_transformer.ops.flash_attn` (Ascend 950 系列) | ✅ 可用(7 条用例, 不支持平台优雅 skip) |
+| MHA | `mha/test_mha_baseline.py` | `cann_ops_transformer.ops.flash_attn` (Ascend 950 系列) | ✅ 可用(6 条用例, 不支持平台优雅 skip) |
 | GQA | `gqa/test_gqa_baseline.py` | ops-transformer `fused_infer_attention_score` 构建的 **FIA V5**(`aclnnFusedInferAttentionScoreV5`) | ✅ 需已安装 FIA vendor,缺失优雅 skip(6 条用例) |
 | KDA | `kda/test_kda_baseline.py` | `cann_ops_transformer.ops.chunk_kda_fwd` | ✅ 可用(11 条用例, 规格网格代表点) |
 | QSA | `qsa/test_qsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(12 条用例, requests 规格点) |
@@ -384,8 +397,9 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、同 seed 同输入、
   `softmax_scale=1/sqrt(D)`、`mask_mode=0` 全量注意力),双侧对齐 tilelang MHA
-  单头 kernel(tilelang 逐头复用同一编译产物),msprof 2/5;7 条基准点覆盖
-  H=1 小/中/28 核适配、GQA 形态 H=8/16、大 KV(16K 上下文)。
+  单头 kernel(tilelang 动态编译一次整组 shape 复用,flash_attn 侧 H=1 逐 shape
+  metadata + 主算子),msprof 2/5;6 个基准点覆盖 T=128 下界、非对齐 sq、
+  双向非方阵、64k×64k 上界。
   仅 Ascend 950PR/950DT 支持,不可用时优雅 skip(不阻塞主套件)
 
 - GQA 基准:对标 ops-transformer 源码构建安装的 FIA V5(50 参数 ABI, BSND、B=1、

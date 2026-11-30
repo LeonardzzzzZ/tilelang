@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-11-30 20:08:06
-# 用例总数: 241
+# 生成时间: 2026-11-30 20:54:34
+# 用例总数: 243
 #   dsa/test_dsa.py: 21
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
@@ -8,8 +8,8 @@
 #   gqa/test_gqa_baseline.py: 7
 #   kda/test_kda.py: 30
 #   kda/test_kda_baseline.py: 11
-#   mha/test_mha.py: 12
-#   mha/test_mha_baseline.py: 7
+#   mha/test_mha.py: 15
+#   mha/test_mha_baseline.py: 6
 #   mhc/test_mhc.py: 60
 #   mixed_triton_tilelang/test_mixed_deployment.py: 7
 #   mla/test_mla.py: 19
@@ -119,24 +119,26 @@ kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t16384_n128_h48]
 kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t32768_n128_h24]
 kda/test_kda_baseline.py::test_kda_perf_vs_ascendc[kda_t12288_n32_h48_vl]
 mha/test_mha.py::test_case_configs_satisfy_kernel_constraints
-mha/test_mha.py::test_mha_correctness[mha_static_q128-k128]
-mha/test_mha.py::test_mha_correctness[mha_static_q256-k256]
-mha/test_mha.py::test_mha_correctness[mha_static_q1024-k1024]
-mha/test_mha.py::test_mha_correctness[mha_static_q4096-k4096]
-mha/test_mha.py::test_mha_correctness[mha_static_q3584-k3584]
-mha/test_mha.py::test_mha_correctness[mha_static_q7168-k7168_nb28]
-mha/test_mha.py::test_mha_correctness[mha_dyn_q4096-k128_q4097-k128_q4097-k256]
+mha/test_mha.py::test_mha_kernel_contract[mha_static_q128-k128]
+mha/test_mha.py::test_mha_kernel_contract[mha_static_q256-k256]
+mha/test_mha.py::test_mha_kernel_contract[mha_static_q1024-k1024]
+mha/test_mha.py::test_mha_kernel_contract[mha_static_q3584-k3584]
+mha/test_mha.py::test_mha_kernel_contract[mha_static_q7168-k7168_nb28]
+mha/test_mha.py::test_mha_kernel_contract[mha_dyn_q4096-k128_q4097-k128_q4097-k256]
+mha/test_mha.py::test_mha_correctness[mha_dyn_q128-k128_q128-k1024_q1000-k128]
+mha/test_mha.py::test_mha_correctness[mha_dyn_q4096-k4096_q4097-k4096_q4097-k8192]
+mha/test_mha.py::test_mha_correctness[mha_dyn_q8192-k16384_q16384-k8192]
+mha/test_mha.py::test_mha_correctness[mha_dyn_q65535-k65536]
+mha/test_mha.py::test_mha_correctness[mha_dyn_q32768-k32768_q65536-k65536]
 mha/test_mha.py::test_mha_correctness[mha_dyn_q4096-k4096_q7168-k7168]
-mha/test_mha.py::test_mha_perf[mha_static_q4096-k4096]
-mha/test_mha.py::test_mha_perf[mha_static_q7168-k7168_nb28]
+mha/test_mha.py::test_mha_perf[mha_dyn_q32768-k32768_q65536-k65536]
 mha/test_mha.py::test_mha_perf[mha_dyn_q4096-k4096_q7168-k7168]
-mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q1024-k1024-h1]
-mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q4096-k4096-h1]
-mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q7168-k7168-h1]
-mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q4096-k4096-h8]
-mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q7168-k7168-h16]
-mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q4096-k16384-h1]
-mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q16384-k16384-h8]
+mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q128-k128_q128-k1024_q1000-k128]
+mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q4096-k4096_q4097-k4096_q4097-k8192]
+mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q8192-k16384_q16384-k8192]
+mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q65535-k65536]
+mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q32768-k32768_q65536-k65536]
+mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_q7168-k7168_q4096-k4096]
 mhc/test_mhc.py::test_routing_preserves_original_mk_complete_tiles[2304-4096-mk]
 mhc/test_mhc.py::test_routing_preserves_original_mk_complete_tiles[2305-4096-large]
 mhc/test_mhc.py::test_routing_preserves_original_mk_complete_tiles[2400-4096-mk]
