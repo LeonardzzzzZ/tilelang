@@ -149,6 +149,16 @@ def _run_rounds(tl_fn, ops_fn, tag):
     return tl, ops, ops / tl if tl > 0 else float("inf")
 
 
+def _npu_healthy(device):
+    """轻量 NPU 健康检查 (前序用例 aicore 异常会损坏设备状态, 避免连锁 FAILED)."""
+    try:
+        torch.zeros(8, device=device).add_(1)
+        torch.npu.synchronize()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @pytest.fixture(scope="module")
 def npu_device():
     pytest.importorskip("torch_npu")
@@ -177,6 +187,8 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
     seq_len, kv_len = cfg["seq_len"], cfg["kv_len"]
     index_width = cfg["index_width"]
     tag = f"mla_pf_b{seq_len}_kv{kv_len}_t{index_width}".lower()
+    if not _npu_healthy(npu_device):
+        pytest.skip("NPU 设备处于错误状态 (前序用例 aicore 异常; 重启 pytest 会话重跑)")
     print(f"\n[baseline] {tag}: Sq={seq_len}, Skv={kv_len}, T={index_width}, H=64, D=512 (prefill spec)")
 
     # 双侧同一份 BF16 输入 (TND 形态与 tilelang 输入一致, 零布局转换)
@@ -310,6 +322,8 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
     batch, index_width = cfg["batch"], cfg["index_width"]
     tokens, page_size = cfg["tokens"], cfg["page_size"]
     tag = f"mla_dc_b{batch}_t{index_width}_tok{tokens}_p{page_size}".lower()
+    if not _npu_healthy(npu_device):
+        pytest.skip("NPU 设备处于错误状态 (前序用例 aicore 异常; 重启 pytest 会话重跑)")
     print(f"\n[baseline] {tag}: B={batch}, T={index_width}, tokens={tokens}, P={page_size}, "
           f"H=64, D=512, Sq=1 (decode spec; ops 侧含 FP8 反量化)")
 
