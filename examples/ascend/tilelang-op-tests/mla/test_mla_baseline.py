@@ -193,15 +193,19 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
         return flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, validate_values=False)
 
     # ops 侧: TND 布局 + metadata 两段调用 (计时外生成)
+    # 注: cmp_mask_mode=0 且 cmp_topk!=0 时 cmp_topk_length 必传 (EZ0037),
+    # 表示每个 query 的 cmp 索引有效前缀长度 (全量 T)
     try:
         cu_q = torch.tensor([0, seq_len], dtype=torch.int32, device=npu_device)
         cu_ori = torch.tensor([0, ori_len], dtype=torch.int32, device=npu_device)
         cu_cmp = torch.tensor([0, kv_len], dtype=torch.int32, device=npu_device)
+        cmp_topk_length = torch.full((seq_len, 1), index_width, dtype=torch.int32, device=npu_device)
         ops_metadata = sparse_flash_mla_metadata(
             NUM_HEADS, 1, HEAD_DIM,
             cu_seqlens_q=cu_q,
             cu_seqlens_ori_kv=cu_ori,
             cu_seqlens_cmp_kv=cu_cmp,
+            cmp_topk_length=cmp_topk_length,
             max_seqlen_q=seq_len,
             max_seqlen_ori_kv=ori_len,
             max_seqlen_cmp_kv=kv_len,
@@ -227,6 +231,7 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
             ori_kv=ori_kv,
             cmp_kv=kv,
             cmp_sparse_indices=indices,
+            cmp_topk_length=cmp_topk_length,
             metadata=ops_metadata,
             softmax_scale=SM_SCALE,
             cmp_ratio=1,
@@ -322,15 +327,19 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
 
     # ops 侧: metadata 两段调用 (BSND 布局, 计时外生成; 镜像官方 BSND CSA 用
     # seqused_q/seqused_ori_kv/seqused_cmp_kv 三件套)
+    # 注: cmp_mask_mode=0 且 cmp_topk!=0 时 cmp_topk_length 必传 (EZ0037),
+    # 表示每个 query 的 cmp 索引有效前缀长度 (全量 T)
     try:
         seqused_q = torch.full((batch,), 1, dtype=torch.int32, device=npu_device)
         seqused_ori = torch.full((batch,), ori_len, dtype=torch.int32, device=npu_device)
         seqused_cmp = torch.full((batch,), tokens, dtype=torch.int32, device=npu_device)
+        cmp_topk_length = torch.full((batch, 1, 1), index_width, dtype=torch.int32, device=npu_device)
         ops_metadata = sparse_flash_mla_metadata(
             NUM_HEADS, 1, HEAD_DIM,
             seqused_q=seqused_q,
             seqused_ori_kv=seqused_ori,
             seqused_cmp_kv=seqused_cmp,
+            cmp_topk_length=cmp_topk_length,
             batch_size=batch,
             max_seqlen_q=1,
             max_seqlen_ori_kv=ori_len,
@@ -365,6 +374,7 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
             ori_kv=ori_kv,
             cmp_kv=cmp_kv,
             cmp_sparse_indices=ops_indices,
+            cmp_topk_length=cmp_topk_length,
             metadata=ops_metadata,
             softmax_scale=SM_SCALE,
             cmp_ratio=1,
