@@ -267,15 +267,16 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 
 ### 用例分布(qsa)
 
+> 泛化用例表 `QSA_CASES` 仅含规格内 requests 形式;kernel 单视图契约下界
+> (kv=4/8/2048 等, 非规格范围) 归入独立的 `test_qsa_kernel_contract` 回归。
+
 | 分组 | case |
 |---|---|
-| 契约下界/残块 | `qsa_t1_kv4`、`qsa_t3_kv8` |
-| 上游 shape | `qsa_t16_kv2048`(small)、`qsa_t64_kv4096` |
-| aic 覆盖 | `qsa_t4096_kv32768_aic32`(上游默认)、`qsa_t16_kv2048_aic36` |
 | 单请求 decode | `qsa_b1_t1_skv24576`(s_b 下界 24K)、`qsa_b1_t1_skv262144`(256K)、`qsa_b1_t1_skv1048576`(1M 上界, perf) |
 | 单请求 prefill | `qsa_b1_t4096_skv32768`、`qsa_b1_t4096_skv262144`、`qsa_b1_t4096_skv1048576`(perf)、`qsa_b1_t32768_skv32768`(T=32K 上限, perf) |
 | 等长批量 | `qsa_b32_t32_skv786464`(B=32)、`qsa_b128_t128_skv3145728`(B=128 上限, perf)、`qsa_b4_t16384_skv262144`(prefill B=4) |
 | 不等长混合(非 4 对齐) | `qsa_b3_t30_skv122886`(上游 C03, perf)、`qsa_b3_t7168_skv229376`(混合 prefill)、`qsa_b3_t6_skv3145728`(超 1M 总量) |
+| kernel 契约回归(非泛化) | `test_qsa_kernel_contract`: `qsa_t1_kv4`、`qsa_t3_kv8`、`qsa_t16_kv2048`、`qsa_t64_kv4096`、`qsa_t4096_kv32768_aic32`、`qsa_t16_kv2048_aic36` |
 | 独立用例 | `test_dynamic_shape_reuse`(tokens/kv 动态复用)、`test_requests_dynamic_reuse`(requests 跨批量/单请求/混合)、`test_two_tile_handoff`(精确比对) |
 
 ## KDA 算子说明(kda)
@@ -334,11 +335,13 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | 算子 | 基准脚本 | 对标算子 | 状态 |
 |---|---|---|---|
 | KDA | `kda/test_kda_baseline.py` | `cann_ops_transformer.ops.chunk_kda_fwd` | ✅ 可用(8 条用例) |
-| QSA | `qsa/test_qsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(4 条用例) |
+| QSA | `qsa/test_qsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(12 条用例, requests 规格点) |
 | MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` | ⚠️ 适配层待完成(tilelang 侧已正常计时) |
 
 - KDA 基准:上游 `bench_kda_ascendc_vs_tilelang.py` 调用方式,双侧相同输入,msprof 2/5
-- QSA 基准:上游 `compare_gbsa.py` 调用方式,GBSA 需 metadata,msprof 10/20
+- QSA 基准:上游 `compare_gbsa.py` 调用方式,GBSA 需 metadata,msprof 10/20;
+  基准点全部为 requests 形式 (泛化规格范围):decode 24K/256K/1M、B=32/128 批量、
+  prefill 32K/256K/1M/T=32K、混合 C03、混合 prefill、超 1M 总量(12 条)
 - MLA 基准:ops 侧 `sparse_flash_mla` 使用 ori/cmp 双 cache + metadata,适配层需按实际版本调整
 - 三者均支持 `*_GBSA_ROUNDS`(多轮)和 `*_GBSA_ASSERT_FASTER`(验收断言)
 

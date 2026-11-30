@@ -260,15 +260,14 @@ def _prepare_inputs(q, k, v, indices):
 
 
 # ---------------------------------------------------------------------------
-# 3. shape 泛化用例表 (QSA_CASES)
-#    支持两种形式:
-#      a) tokens/kv  —— 单一打包视图 (上游 kernel 契约, 全行共享整段 KV):
-#              tokens ∈ [1, 262144], kv ∈ [4, 4194301]
-#      b) requests   —— 多请求 varlen 打包 (泛化规格, 上游 compare_gbsa 口径):
+# 3. 用例表
+#    QSA_CASES;  —— 泛化规格 (多请求 varlen 打包, requests 形式):
 #              每个请求 (q_b, s_b) 满足 1 <= q_b <= s_b, s_b ∈ [24K, 1M];
 #              批量 B ∈ [1, 128]; 总查询行 T ∈ [1, 32K];
 #              总 KV 长 S_kv = Σ s_b ∈ [24K, 4,194,301] (多请求可超 1M);
 #              请求按序压入打包 KV, 起点允许非 4 对齐; 动态编译一次多形状复用。
+#    KERNEL_CONTRACT_CASES —— kernel 契约下界回归 (非泛化规格, 验证 raw kernel
+#              单视图 kv∈[4,4194301] 的下界与 aic 分支)。
 #    公共字段:
 #        dynamic        默认 False; True 时符号维度编译 (requests 形式恒为动态)
 #        aic            持久 block 数, 默认 28 (匹配测试卡), 可选 28/32/36
@@ -276,16 +275,17 @@ def _prepare_inputs(q, k, v, indices):
 #        perf           是否纳入性能用例, 默认 False
 # ---------------------------------------------------------------------------
 
-QSA_CASES = [
-    # ---- (a) 单一打包视图: 契约下界与上游回归 ----
-    dict(tokens=1, kv=4),                          # 契约下界: 单 token / 最小 KV
+# kernel 契约下界回归 (非泛化规格): 单视图 kv∈[4,4194301] 的下界/空选/残块/aic 分支
+KERNEL_CONTRACT_CASES = [
+    dict(tokens=1, kv=4),                          # 单 token / 最小 KV
     dict(tokens=3, kv=8),                          # 少 token, 空 tile / 残块路径
-    dict(tokens=16, kv=2048),                      # 上游 small
-    dict(tokens=64, kv=4096),                      # 上游 dynamic 复用目标 shape
-    dict(tokens=4096, kv=32768, aic=32),           # 上游命令行默认 aic=32
-    dict(tokens=16, kv=2048, aic=36),              # aic=36 覆盖
+    dict(tokens=16, kv=2048),                      # 上游 small 契约
+    dict(tokens=64, kv=4096),                      # 上游 dynamic 复用目标
+    dict(tokens=4096, kv=32768, aic=32),           # aic=32 分支
+    dict(tokens=16, kv=2048, aic=36),              # aic=36 分支
+]
 
-    # ---- (b) 多请求 varlen 泛化 (动态编译, 单 kernel 覆盖) ----
+QSA_CASES = [
     # 单请求 decode: s_b 下界 / 中档 / 上界 (1M)
     dict(requests=[(1, 24576)]),                   # decode, s_b=24K (规格下界)
     dict(requests=[(1, 262144)]),                  # decode, s_b=256K
@@ -395,6 +395,7 @@ def build_qsa_kernel(cfg: dict):
 CASE_IDS = [_case_id(c) for c in QSA_CASES]
 PERF_CASES = [c for c in QSA_CASES if c.get("perf")]
 PERF_IDS = [_case_id(c) for c in PERF_CASES]
+CONTRACT_IDS = [_case_id(c) for c in KERNEL_CONTRACT_CASES]
 
 
 # ---------------------------------------------------------------------------
@@ -422,8 +423,25 @@ def _make_case_inputs(cfg: dict):
 def test_case_configs_satisfy_kernel_constraints():
     """静态校验 QSA_CASES 用例表满足 kernel 硬性约束 (无需 NPU, 秒级)."""
     assert QSA_CASES, "QSA_CASES 用例表不能为空"
-    for cfg in QSA_CASES:
+    for cfg in QSA_CASES + KERNEL_CONTRACT_CASES:
         validate_case(cfg)
+
+
+@pytest.mark.parametrize("cfg", KERNEL_CONTRACT_CASES, ids=CONTRACT_IDS)
+def test_qsa_kernel_contract(cfg, npu_device):
+    """kernel 契约下界回归 (非泛化): 单视图 kv∈[4,4194301] 下界/残块/aic 分支."""
+    kernel = build_qsa_kernel(cfg)
+    q, k, v, indices = _make_case_inputs(cfg)
+    expected = ref_sparse_gqa(q, k, v, indices)
+    output = run_qsa(kernel, q, k, v, indices)
+    torch.npu.synchronize()
+    out_f, ref_f = output.float(), expected
+    max_abs = (out_f - ref_f).abs().max().item()
+    assert torch.allclose(out_f, ref_f, rtol=1e-2, atol=1e-2), (
+        f"QSA kernel 契约回归超出容差: max_abs={max_abs:.4e} (atol=rtol=1e-2)\n"
+        f"  cfg={cfg}"
+    )
+    print(f"[correctness] kernel_contract {_case_id(cfg)}: max_abs={max_abs:.4e} PASS")
 
 
 @pytest.mark.parametrize("cfg", QSA_CASES, ids=CASE_IDS)
