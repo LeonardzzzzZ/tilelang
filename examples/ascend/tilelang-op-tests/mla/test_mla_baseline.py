@@ -53,6 +53,7 @@ try:
         HEAD_DIM,
         SM_SCALE,
         make_prefill_inputs,
+        make_sink,
     )
     from example_decode import (
         dequantize_records,
@@ -188,9 +189,12 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
     g = torch.Generator().manual_seed(20260808)
     ori_kv = (torch.randn(ori_len, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16) * 0.1).to(npu_device)
 
+    # 主算子要求 sinks 必传 (EZ0037): 双侧同一份 [64] FP32 权重 (对应 attn_sink)
+    sink = make_sink(enabled=True).to(npu_device)
+
     # tilelang 侧
     def tl_fn():
-        return flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, validate_values=False)
+        return flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, attn_sink=sink, validate_values=False)
 
     # ops 侧: TND 布局 + metadata 两段调用 (计时外生成)
     # 注: cmp_mask_mode=0 且 cmp_topk!=0 时 cmp_topk_length 必传 (EZ0037),
@@ -232,6 +236,10 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
             cmp_kv=kv,
             cmp_sparse_indices=indices,
             cmp_topk_length=cmp_topk_length,
+            cu_seqlens_q=cu_q,
+            cu_seqlens_ori_kv=cu_ori,
+            cu_seqlens_cmp_kv=cu_cmp,
+            sinks=sink,
             metadata=ops_metadata,
             softmax_scale=SM_SCALE,
             cmp_ratio=1,
@@ -315,6 +323,9 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
     ori_kv = (torch.randn(1, ori_len, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16) * 0.1)
     ori_kv = ori_kv.to(npu_device).expand(batch, ori_len, 1, HEAD_DIM).contiguous()
 
+    # 主算子要求 sinks 必传 (EZ0037): 双侧同一份 [64] FP32 权重 (对应 attn_sink)
+    sink = make_sink(enabled=True).to(npu_device)
+
     # tilelang 侧: metadata 一次 + 计时内主算子 (直接消费 FP8 cache)
     tl_metadata, _ = get_mla_metadata()
 
@@ -322,7 +333,7 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
         return flash_mla_with_kvcache(
             q_d, cache_u8, None, None, HEAD_DIM, tl_metadata,
             num_splits=None, softmax_scale=SM_SCALE, causal=False, is_fp8_kvcache=True,
-            indices=idx_d, validate_values=False,
+            indices=idx_d, attn_sink=sink, validate_values=False,
         )
 
     # ops 侧: metadata 两段调用 (BSND 布局, 计时外生成; 镜像官方 BSND CSA 用
@@ -375,6 +386,10 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
             cmp_kv=cmp_kv,
             cmp_sparse_indices=ops_indices,
             cmp_topk_length=cmp_topk_length,
+            seqused_q=seqused_q,
+            seqused_ori_kv=seqused_ori,
+            seqused_cmp_kv=seqused_cmp,
+            sinks=sink,
             metadata=ops_metadata,
             softmax_scale=SM_SCALE,
             cmp_ratio=1,
