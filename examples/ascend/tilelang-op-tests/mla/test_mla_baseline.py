@@ -13,15 +13,20 @@
         双侧同一份 Q [Sq,64,512] / KV [Skv,1,512] BF16 / indices [Sq,1,T] int32;
         ops 侧走 TND 布局 (q/cmp_kv/cmp_sparse_indices 形态与 tilelang 输入一致,
         零布局转换), cu_seqlens_q=[0,Sq] / cu_seqlens_cmp_kv=[0,Skv] + metadata;
+        ops CSA 场景要求 has_ori_kv=True (官方 paramset 三场景均传 ori):
+        附一个 128-token 占位滑窗 KV (ori_mask_mode=4 + win, 计算量相对 cmp 侧
+        可忽略), 真实稀疏 KV 走 cmp 侧 (cmp_mask_mode=0 全量可见);
         metadata 计时外生成; do_bench(msprof_detail, 30/100)。
     [decode] tilelang flash_mla_with_kvcache vs ops sparse_flash_mla
         (ops 侧反量化预处理计入时间, 用户口径: 标杆不支持 FP8 KV):
         tilelang 直接消费 FP8 cache [Nc,P,1,528] (规格 is_fp8_kvcache=True);
         ops 计时内 = FP8 反量化 (dequantize → [tokens,512] BF16)
                     + B>1 的 BSND 布局复制 ([B,tokens,1,512])
-                    + sparse_flash_mla 主算子 (BSND + metadata);
+                    + sparse_flash_mla 主算子 (BSND + seqused 三件套 + metadata,
+                      同样附 128-token ori 占位滑窗 KV);
         同一份 q [B,1,64,512] BF16 / indices [B,1,T] int32。
     ratio = ops_ms / tilelang_ms, > 1 表示 tilelang 更快 (用户要求 > 1.0x)。
+    ops 侧调用失败时打印完整错误后优雅 skip (便于按实际版本调整参数)。
 
 用法:
     pytest mla/test_mla_baseline.py -v -s
@@ -177,6 +182,12 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
     q, kv, indices, _ = make_prefill_inputs(seq_len, kv_len, index_width)
     q, kv, indices = (tensor.to(npu_device) for tensor in (q, kv, indices))
 
+    # ops 侧 CSA 场景要求 has_ori_kv=True (官方 paramset 三场景均传 ori):
+    # 给一个占位滑窗 KV (128 token, 计算量相对 cmp 侧可忽略), 真实稀疏 KV 走 cmp 侧
+    ori_len = 128
+    g = torch.Generator().manual_seed(20260808)
+    ori_kv = (torch.randn(ori_len, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16) * 0.1).to(npu_device)
+
     # tilelang 侧
     def tl_fn():
         return flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, validate_values=False)
@@ -184,40 +195,45 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
     # ops 侧: TND 布局 + metadata 两段调用 (计时外生成)
     try:
         cu_q = torch.tensor([0, seq_len], dtype=torch.int32, device=npu_device)
-        cu_kv = torch.tensor([0, kv_len], dtype=torch.int32, device=npu_device)
+        cu_ori = torch.tensor([0, ori_len], dtype=torch.int32, device=npu_device)
+        cu_cmp = torch.tensor([0, kv_len], dtype=torch.int32, device=npu_device)
         ops_metadata = sparse_flash_mla_metadata(
             NUM_HEADS, 1, HEAD_DIM,
             cu_seqlens_q=cu_q,
-            cu_seqlens_cmp_kv=cu_kv,
+            cu_seqlens_ori_kv=cu_ori,
+            cu_seqlens_cmp_kv=cu_cmp,
             max_seqlen_q=seq_len,
+            max_seqlen_ori_kv=ori_len,
             max_seqlen_cmp_kv=kv_len,
             ori_topk=0,
             cmp_topk=index_width,
             cmp_ratio=1,
-            ori_mask_mode=0,
+            ori_mask_mode=4,
             cmp_mask_mode=0,
-            ori_win_left=-1,
-            ori_win_right=-1,
+            ori_win_left=127,
+            ori_win_right=0,
             layout_q="TND",
             layout_kv="TND",
-            has_ori_kv=False,
+            has_ori_kv=True,
             has_cmp_kv=True,
         )
-    except Exception as exc:
-        pytest.skip(f"sparse_flash_mla_metadata 运行失败 (平台不支持?): {exc}")
+    except Exception as exc:  # noqa: BLE001 - 打印完整错误后优雅 skip
+        print(f"[ops][error] sparse_flash_mla_metadata 完整错误:\n{exc}")
+        pytest.skip("sparse_flash_mla_metadata 运行失败 (详见上方完整错误)")
 
     def ops_fn():
         return sparse_flash_mla(
             q,
+            ori_kv=ori_kv,
             cmp_kv=kv,
             cmp_sparse_indices=indices,
             metadata=ops_metadata,
             softmax_scale=SM_SCALE,
             cmp_ratio=1,
-            ori_mask_mode=0,
+            ori_mask_mode=4,
             cmp_mask_mode=0,
-            ori_win_left=-1,
-            ori_win_right=-1,
+            ori_win_left=127,
+            ori_win_right=0,
             layout_q="TND",
             layout_kv="TND",
             return_softmax_lse=False,
@@ -227,8 +243,9 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
         tl_fn()
         ops_fn()
         torch.npu.synchronize()
-    except Exception as exc:
-        pytest.skip(f"sparse_flash_mla 运行失败 (平台不支持/参数拦截?): {exc}")
+    except Exception as exc:  # noqa: BLE001 - 打印完整错误后优雅 skip
+        print(f"[ops][error] sparse_flash_mla 完整错误:\n{exc}")
+        pytest.skip("sparse_flash_mla 运行失败 (详见上方完整错误)")
 
     tl, ops, ratio = _run_rounds(tl_fn, ops_fn, tag)
     flops = 4.0 * seq_len * NUM_HEADS * index_width * HEAD_DIM
@@ -286,6 +303,13 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
     # 同源输入: 双侧共用 q / indices / FP8 cache (tilelang 直接消费)
     q_d, cache_u8, idx_d = _make_decode_inputs(batch, index_width, tokens, page_size, npu_device)
 
+    # ops 侧 CSA 场景要求 has_ori_kv=True (官方 paramset 三场景均传 ori):
+    # 给一个占位滑窗 KV (128 token, 计算量相对 cmp 侧可忽略), 真实稀疏 KV 走 cmp 侧
+    ori_len = 128
+    g = torch.Generator().manual_seed(20260808)
+    ori_kv = (torch.randn(1, ori_len, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16) * 0.1)
+    ori_kv = ori_kv.to(npu_device).expand(batch, ori_len, 1, HEAD_DIM).contiguous()
+
     # tilelang 侧: metadata 一次 + 计时内主算子 (直接消费 FP8 cache)
     tl_metadata, _ = get_mla_metadata()
 
@@ -296,27 +320,36 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
             indices=idx_d, validate_values=False,
         )
 
-    # ops 侧: metadata 两段调用 (BSND 布局, 计时外生成)
+    # ops 侧: metadata 两段调用 (BSND 布局, 计时外生成; 镜像官方 BSND CSA 用
+    # seqused_q/seqused_ori_kv/seqused_cmp_kv 三件套)
     try:
+        seqused_q = torch.full((batch,), 1, dtype=torch.int32, device=npu_device)
+        seqused_ori = torch.full((batch,), ori_len, dtype=torch.int32, device=npu_device)
+        seqused_cmp = torch.full((batch,), tokens, dtype=torch.int32, device=npu_device)
         ops_metadata = sparse_flash_mla_metadata(
             NUM_HEADS, 1, HEAD_DIM,
+            seqused_q=seqused_q,
+            seqused_ori_kv=seqused_ori,
+            seqused_cmp_kv=seqused_cmp,
             batch_size=batch,
             max_seqlen_q=1,
+            max_seqlen_ori_kv=ori_len,
             max_seqlen_cmp_kv=tokens,
             ori_topk=0,
             cmp_topk=index_width,
             cmp_ratio=1,
-            ori_mask_mode=0,
+            ori_mask_mode=4,
             cmp_mask_mode=0,
-            ori_win_left=-1,
-            ori_win_right=-1,
+            ori_win_left=127,
+            ori_win_right=0,
             layout_q="BSND",
             layout_kv="BSND",
-            has_ori_kv=False,
+            has_ori_kv=True,
             has_cmp_kv=True,
         )
-    except Exception as exc:
-        pytest.skip(f"sparse_flash_mla_metadata 运行失败 (平台不支持?): {exc}")
+    except Exception as exc:  # noqa: BLE001 - 打印完整错误后优雅 skip
+        print(f"[ops][error] sparse_flash_mla_metadata 完整错误:\n{exc}")
+        pytest.skip("sparse_flash_mla_metadata 运行失败 (详见上方完整错误)")
 
     ops_indices = idx_d.view(batch, 1, 1, index_width)
 
@@ -329,15 +362,16 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
             cmp_kv = cmp_kv.expand(batch, tokens, 1, HEAD_DIM).contiguous()
         return sparse_flash_mla(
             q_d,
+            ori_kv=ori_kv,
             cmp_kv=cmp_kv,
             cmp_sparse_indices=ops_indices,
             metadata=ops_metadata,
             softmax_scale=SM_SCALE,
             cmp_ratio=1,
-            ori_mask_mode=0,
+            ori_mask_mode=4,
             cmp_mask_mode=0,
-            ori_win_left=-1,
-            ori_win_right=-1,
+            ori_win_left=127,
+            ori_win_right=0,
             layout_q="BSND",
             layout_kv="BSND",
             return_softmax_lse=False,
@@ -347,8 +381,9 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
         tl_fn()
         ops_fn()
         torch.npu.synchronize()
-    except Exception as exc:
-        pytest.skip(f"sparse_flash_mla 运行失败 (平台不支持/参数拦截?): {exc}")
+    except Exception as exc:  # noqa: BLE001 - 打印完整错误后优雅 skip
+        print(f"[ops][error] sparse_flash_mla 完整错误:\n{exc}")
+        pytest.skip("sparse_flash_mla 运行失败 (详见上方完整错误)")
 
     tl, ops, ratio = _run_rounds(tl_fn, ops_fn, tag)
     flops = 4.0 * batch * NUM_HEADS * index_width * HEAD_DIM
