@@ -317,13 +317,18 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 
 ### 用例分布(kda)
 
+> KDA 泛化规格:T ∈ [2^7(128) .. 2^16(65536)],H ∈ {96,48,24,12}(HV=H 且偶),
+> N ∈ {16,32,64,128};B=1 打包 BSND,K=V=128,BT=64;q/k/v/beta 为 BF16,
+> raw_g/A_log/dt_bias 为 FP32;gate 在 kernel 内计算(下界 -5),1/sqrt(K) 乘在
+> qg@h 与 Aqk@vn 两项。规格外边界(单序列 N=1 / H=2)归入契约回归。
+
 | 分组 | case |
 |---|---|
-| 上游 smoke | `kda_t128_n1_h2`(128 token 单序列,2 chunk) |
-| 上游 correctness(小/中) | `kda_t1024_n16_h12` ~ `kda_t4096_n32_h24`(5 条) |
-| 上游 correctness(大) | `kda_t8192_n64_h12` ~ `kda_t65536_n128_h96`(5 条) |
-| varlen 样本 | `kda_t1024_n4_h12_vl`、`kda_t4096_n8_h24_vl`(非 64 对齐 → varlen 路径) |
-| bench shape(perf) | `kda_t16384_n1_h96`、`kda_t32768_n64_h48` |
+| T 上下界 | `kda_t128_n16_h12_vl`(T=2^7,seq=8 非对齐)、`kda_t65536_n128_h96`(T=2^16,seq=512) |
+| H × N 网格(H∈{96,48,24,12},N∈{16,32,64,128}) | 16 条:每 (H,N) 组合一次,seq=64/128/256/512 递增,如 `kda_t1024_n16_h96`、`kda_t2048_n32_h96`、`kda_t65536_n128_h12` 等 |
+| varlen 样本 | `kda_t6144_n16_h24_vl`、`kda_t12288_n32_h48_vl`、`kda_t16384_n128_h96_vl`(非 64 对齐 → varlen 路径) |
+| perf | `kda_t16384_n64_h96`、`kda_t32768_n64_h48`、`kda_t65536_n128_h48` |
+| 契约回归(非泛化) | `test_kda_kernel_contract`: `kda_t128_n1_h2`(上游 smoke)、`kda_t65536_n1_h96`(N=1 上界) |
 
 ## MLA 算子说明(mla)
 
@@ -357,7 +362,7 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | 算子 | 基准脚本 | 对标算子 | 状态 |
 |---|---|---|---|
 | GQA | `gqa/test_gqa_baseline.py` | ops-transformer `fused_infer_attention_score` 构建的 **FIA V5**(`aclnnFusedInferAttentionScoreV5`) | ✅ 需已安装 FIA vendor,缺失优雅 skip(6 条用例) |
-| KDA | `kda/test_kda_baseline.py` | `cann_ops_transformer.ops.chunk_kda_fwd` | ✅ 可用(8 条用例) |
+| KDA | `kda/test_kda_baseline.py` | `cann_ops_transformer.ops.chunk_kda_fwd` | ✅ 可用(11 条用例, 规格网格代表点) |
 | QSA | `qsa/test_qsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(12 条用例, requests 规格点) |
 | MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` | ⚠️ 适配层待完成(tilelang 侧已正常计时) |
 
@@ -366,7 +371,9 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
   `compare_gqa_fia.py` + `fia_online_build`;每个基准点在独立子进程运行
   (FIA 必须在进程内首次 NPU 操作前进入),双侧同 seed 输入,BF16,
   判据 `atol=rtol=1.6e-2`,do_bench msprof(tilelang 30w/20r, FIA 10w/20r);
-- KDA 基准:上游 `bench_kda_ascendc_vs_tilelang.py` 调用方式,双侧相同输入,msprof 2/5
+- KDA 基准:上游 `bench_kda_ascendc_vs_tilelang.py` 调用方式,双侧相同输入
+  (同一份打包张量 + 同一份 cu_seqlens),msprof 2/5;基准点 11 条覆盖
+  T 上下界 / H×N 网格代表点 / varlen 非对齐路径
 - QSA 基准:上游 `compare_gbsa.py` 调用方式,GBSA 需 metadata,msprof 10/20;
   基准点全部为 requests 形式 (泛化规格范围):decode 24K/256K/1M、B=32/128 批量、
   prefill 32K/256K/1M/T=32K、混合 C03、混合 prefill、超 1M 总量(12 条)

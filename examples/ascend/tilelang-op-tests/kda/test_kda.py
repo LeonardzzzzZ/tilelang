@@ -37,9 +37,11 @@
 环境变量
     KDA_BENCH_BACKEND    性能计时 backend, 默认 msprof (上游 run_prefill.py 口径)
 
-shape 泛化用例表 (KDA_CASES) 当前为上游 15 个 correctness shape + varlen 样本 +
-    上游 smoke (128, 1, 2) + bench shape (16384, 1, 96); 具体泛化规格确认后
-    直接替换/扩充该表即可。
+shape 泛化用例表 (KDA_CASES) 按用户规格覆盖:
+    T ∈ [2^7(128) .. 2^16(65536)], H ∈ {96,48,24,12} (HV=H 且偶), N ∈ {16,32,64,128},
+    B=1 打包 BSND, K=V=128, chunk BT=64; H × N 网格每组合至少出现一次,
+    T 上下界各一例, varlen 与 perf 各三例;
+    kernel 契约下界回归 (单序列 N=1 / H=2) 归入 KERNEL_CONTRACT_CASES。
 """
 
 import argparse  # noqa: F401
@@ -81,6 +83,21 @@ SEED_BASE = 20260808
 
 # 上游 _BF16 容差 (mixed tolerance)
 BF16_TOL = {"atol": 2**-6, "rtol": 2**-6, "ratio": 0.99, "limit": 1.0}
+
+# ---------------------------------------------------------------------------
+# KDA 形状泛化规格 (用户提供)
+#     T: total_tokens ∈ [2^7(128) .. 2^16(65536)]
+#     H: q/k head 数 ∈ {96, 48, 24, 12}; HV=v head 数, 模型要求 HV=H (且为偶数)
+#     N: seq_num ∈ {16, 32, 64, 128}
+#     公共约束: B=1, 打包 BSND, K=V=128, chunk BT=64, H=HV 且为偶数;
+#     q/k/v/beta 为 bfloat16, raw_g / A_log / dt_bias 为 float32;
+#     gate 在 kernel 内计算 (下界 -5); 1/sqrt(K) 乘在 qg@h 和 Aqk@vn 两项上;
+#     对标双侧接收同一份打包张量与同一份 cu_seqlens。
+# ---------------------------------------------------------------------------
+T_MIN = 128          # 2^7
+T_MAX = 65536        # 2^16
+HEADS_SET = (96, 48, 24, 12)
+NUM_SEQS_SET = (16, 32, 64, 128)
 
 
 # ---------------------------------------------------------------------------
@@ -255,10 +272,10 @@ def _cu_seqlens(num_seqs, seq_len, device):
 
 # ---------------------------------------------------------------------------
 # 4. shape 泛化用例表
-#    TODO(shape 泛化规格): 当前为上游 _CORRECTNESS 15 个 shape + smoke + bench,
-#    规格确认后直接替换/扩充本表。字段说明:
-#        total / num_seqs / heads    (total, num_seqs, heads); total 需被
-#                                   num_seqs 整除, 对齐模式下 seq 需为 64 的倍数
+#    规格: T ∈ [2^7, 2^16], H ∈ {96,48,24,12}(HV=H 且偶), N ∈ {16,32,64,128},
+#    B=1 打包 BSND, K=V=128, BT=64; 对齐模式 seq 需为 64 的倍数, 否则走 varlen。
+#    字段说明:
+#        total / num_seqs / heads    (total, num_seqs, heads)
 #        varlen              默认 False; True 时每序列长度在 [75%, 125%] 带,
 #                            至少一条非 64 对齐, kernel 走 varlen 路径
 #        seed                随机种子偏移, 默认 0 (加 SEED_BASE)
@@ -266,26 +283,41 @@ def _cu_seqlens(num_seqs, seq_len, device):
 # ---------------------------------------------------------------------------
 
 KDA_CASES = [
-    # -- 上游 smoke: 最小 shape (128, 1, 2), 单序列 128 token = 2 chunk --
-    dict(total=128, num_seqs=1, heads=2),
-    # -- 上游 _CORRECTNESS 前 5 (小/中) --
-    dict(total=1024, num_seqs=16, heads=12),
-    dict(total=2048, num_seqs=16, heads=48),
-    dict(total=2048, num_seqs=32, heads=24),
-    dict(total=4096, num_seqs=16, heads=12),
-    dict(total=4096, num_seqs=32, heads=24),
-    # -- 上游 _CORRECTNESS 后 5 (大) --
-    dict(total=8192, num_seqs=64, heads=12),
-    dict(total=16384, num_seqs=32, heads=24),
-    dict(total=32768, num_seqs=64, heads=48),
-    dict(total=32768, num_seqs=128, heads=12),
-    dict(total=65536, num_seqs=128, heads=96),
-    # -- varlen 样本 (非 64 对齐 → varlen 路径) --
-    dict(total=1024, num_seqs=4, heads=12, varlen=True),
-    dict(total=4096, num_seqs=8, heads=24, varlen=True),
-    # -- 上游 bench shape (大, perf) --
-    dict(total=16384, num_seqs=1, heads=96, perf=True),
+    # -- T 上下边界 (规格范围 [2^7, 2^16]) --
+    dict(total=128, num_seqs=16, heads=12, varlen=True),   # T=2^7 下界, seq=8(非 64 对齐→varlen)
+    dict(total=65536, num_seqs=128, heads=96),             # T=2^16 上界, seq=512
+    # -- H × N 网格: 每个 H ∈ {96,48,24,12} 与每个 N ∈ {16,32,64,128} 至少出现一次 --
+    dict(total=1024, num_seqs=16, heads=96),         # H=96, N=16, seq=64
+    dict(total=2048, num_seqs=16, heads=48),         # H=48, N=16, seq=128
+    dict(total=4096, num_seqs=16, heads=24),         # H=24, N=16, seq=256
+    dict(total=8192, num_seqs=16, heads=12),         # H=12, N=16, seq=512
+    dict(total=2048, num_seqs=32, heads=96),         # H=96, N=32, seq=64
+    dict(total=4096, num_seqs=32, heads=48),         # H=48, N=32, seq=128
+    dict(total=8192, num_seqs=32, heads=24),         # H=24, N=32, seq=256
+    dict(total=16384, num_seqs=32, heads=12),        # H=12, N=32, seq=512
+    dict(total=4096, num_seqs=64, heads=96),         # H=96, N=64, seq=64
+    dict(total=8192, num_seqs=64, heads=48),         # H=48, N=64, seq=128
+    dict(total=16384, num_seqs=64, heads=24),        # H=24, N=64, seq=256
+    dict(total=32768, num_seqs=64, heads=12),        # H=12, N=64, seq=512
+    dict(total=8192, num_seqs=128, heads=96),        # H=96, N=128, seq=64
+    dict(total=16384, num_seqs=128, heads=48),       # H=48, N=128, seq=128
+    dict(total=32768, num_seqs=128, heads=24),       # H=24, N=128, seq=256
+    dict(total=65536, num_seqs=128, heads=12),       # H=12, N=128, seq=512
+    # -- varlen 样本 (非 64 对齐 → varlen 路径, 覆盖大/中/小) --
+    dict(total=6144, num_seqs=16, heads=24, varlen=True),
+    dict(total=12288, num_seqs=32, heads=48, varlen=True),
+    dict(total=16384, num_seqs=128, heads=96, varlen=True),
+    # -- 性能 (大 shape, 上游 bench 口径) --
+    dict(total=16384, num_seqs=64, heads=96, perf=True),
     dict(total=32768, num_seqs=64, heads=48, perf=True),
+    dict(total=65536, num_seqs=128, heads=48, perf=True),
+]
+
+# kernel 契约下界回归 (非泛化规格): 最小 shape / 单序列 / H 下限,
+# 用于在规格外边界验证 raw kernel 契约 (上游 smoke (128,1,2) 与单序列大 shape)。
+KERNEL_CONTRACT_CASES = [
+    dict(total=128, num_seqs=1, heads=2),            # 上游 smoke: 单序列 128 token = 2 chunk
+    dict(total=65536, num_seqs=1, heads=96),         # 单序列 65536 token (N=1 不在规格, 契约回归)
 ]
 
 
@@ -296,11 +328,23 @@ def _case_id(cfg):
     return ("kda_" + "_".join(parts)).lower()
 
 
-def validate_case(cfg):
+def validate_case(cfg, spec=True):
+    """静态校验 case 满足 kernel 硬性约束; spec=True 时额外校验泛化规格范围.
+
+    泛化用例 (KDA_CASES) 必须落在规格内 (T / H / N 集合); 契约回归用例
+    (KERNEL_CONTRACT_CASES, 如单序列 N=1 / H=2) 传 spec=False 只验 kernel 约束。
+    """
     tag = _case_id(cfg)
     total, num_seqs, heads = cfg["total"], cfg["num_seqs"], cfg["heads"]
     if total <= 0 or num_seqs <= 0 or heads <= 0:
         raise ValueError(f"[{tag}] total/num_seqs/heads 必须为正")
+    if spec:
+        if not T_MIN <= total <= T_MAX:
+            raise ValueError(f"[{tag}] T={total} 超出规格范围 [{T_MIN}, {T_MAX}] (2^7..2^16)")
+        if heads not in HEADS_SET:
+            raise ValueError(f"[{tag}] H={heads} 不在规格集合 {HEADS_SET} (HV=H)")
+        if num_seqs not in NUM_SEQS_SET:
+            raise ValueError(f"[{tag}] N={num_seqs} 不在规格集合 {NUM_SEQS_SET}")
     if total % num_seqs:
         raise ValueError(f"[{tag}] T={total} 不能被 N={num_seqs} 整除")
     if heads % 2:
@@ -314,6 +358,7 @@ def validate_case(cfg):
 
 
 CASE_IDS = [_case_id(c) for c in KDA_CASES]
+CONTRACT_IDS = [_case_id(c) for c in KERNEL_CONTRACT_CASES]
 PERF_CASES = [c for c in KDA_CASES if c.get("perf")]
 PERF_IDS = [_case_id(c) for c in PERF_CASES]
 
@@ -357,7 +402,37 @@ def npu_device():
 def test_case_configs_satisfy_kernel_constraints():
     assert KDA_CASES, "KDA_CASES 用例表不能为空"
     for cfg in KDA_CASES:
-        validate_case(cfg)
+        validate_case(cfg, spec=True)
+    for cfg in KERNEL_CONTRACT_CASES:
+        validate_case(cfg, spec=False)
+
+
+@pytest.mark.parametrize("cfg", KERNEL_CONTRACT_CASES, ids=CONTRACT_IDS)
+def test_kda_kernel_contract(cfg, npu_device):
+    """kernel 契约边界回归 (非泛化): 单序列 N=1 / H 下限 / T 上界, kernel 契约校验."""
+    op = KDAChunkPrefill(cfg["heads"])
+    total = cfg["total"]
+    seed = SEED_BASE + cfg.get("seed", 0)
+    cu = None  # 单序列, 省略 cu_seqlens
+    inputs = _randn_inputs(npu_device, total, cfg["heads"], seed)
+    attn, final = op(*inputs, cu_seqlens=cu)
+    torch.npu.synchronize()
+
+    q, k, v, raw_g, beta, a_log, dt_bias = (t.detach().to("cpu") for t in inputs)
+    expected_o, expected_final = kda_ref(
+        q, k, v, raw_g, beta, None, None, None, a_log, dt_bias,
+        scale=float(ATTN_SCALE), raw_gate=True, lower_bound=float(DT_LOWER_BOUND),
+        scale_state_only=False,
+    )
+    ro = _mixed_tolerance(attn, expected_o)
+    rf = _mixed_tolerance(final, expected_final)
+    assert ro["pass"], f"kda_o: max_abs={ro.get('max_abs', -1):.3e}, matched={ro.get('matched_ratio', 0):.4f}"
+    assert rf["pass"], f"kda_final: max_abs={rf.get('max_abs', -1):.3e}, matched={rf.get('matched_ratio', 0):.4f}"
+    print(
+        f"[correctness] kernel_contract {_case_id(cfg)}: o.max_abs={ro['max_abs']:.3e} "
+        f"o.matched={ro['matched_ratio']:.4f} | final.max_abs={rf['max_abs']:.3e} "
+        f"final.matched={rf['matched_ratio']:.4f} PASS"
+    )
 
 
 @pytest.mark.parametrize("cfg", KDA_CASES, ids=CASE_IDS)

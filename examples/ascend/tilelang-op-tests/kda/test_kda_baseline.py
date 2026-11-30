@@ -43,6 +43,7 @@ from test_kda import (
     KDA_CASES,
     PERF_WARMUP,
     PERF_REPEAT,
+    NUM_SEQS_SET,
     _case_id,
     _randn_inputs,
     _cu_seqlens_from_lengths,
@@ -54,10 +55,23 @@ GBSA_REPEAT = 5
 TL_WARMUP = GBSA_WARMUP
 TL_REPEAT = GBSA_REPEAT
 
-# 性能基准 shape (上游 bench 的 15 个 shape, 挑代表性子集)
+# 性能基准点 (用户 KDA 泛化规格): T ∈ [2^7, 2^16], H ∈ {96,48,24,12}, N ∈ {16,32,64,128},
+# 显式选取覆盖 T 上下界 / H × N 网格 / varlen 路径的代表性子集 (对齐模式 seq 为 64 倍数)。
 BASELINE_CASES = [
-    cfg for cfg in KDA_CASES if cfg.get("total") in (1024, 2048, 4096, 16384, 32768)
-    and not cfg.get("varlen") and not cfg.get("perf")
+    # -- T 上下界 --
+    dict(total=1024, num_seqs=16, heads=12),          # T=2^10, seq=64
+    dict(total=65536, num_seqs=128, heads=96),        # T=2^16 上界, seq=512
+    # -- H × N 网格代表点 (镜像 test_kda 泛化网格) --
+    dict(total=2048, num_seqs=16, heads=48),
+    dict(total=4096, num_seqs=16, heads=24),
+    dict(total=4096, num_seqs=32, heads=48),
+    dict(total=8192, num_seqs=32, heads=24),
+    dict(total=8192, num_seqs=64, heads=96),
+    dict(total=16384, num_seqs=64, heads=24),
+    dict(total=16384, num_seqs=128, heads=48),
+    dict(total=32768, num_seqs=128, heads=24),
+    # -- varlen 非对齐路径 --
+    dict(total=12288, num_seqs=32, heads=48, varlen=True),
 ]
 BASELINE_IDS = [_case_id(c) for c in BASELINE_CASES]
 
@@ -110,8 +124,12 @@ def test_kda_perf_vs_ascendc(cfg, npu_device):
 
     inputs = _randn_inputs(npu_device, total, heads, seed)
     q, k, v, raw_g, beta, a_log, dt_bias = inputs
-    seq_len = total // num_seqs
-    cu, cu_host = _cu_seqlens_from_lengths([seq_len] * num_seqs, npu_device)
+    if cfg.get("varlen"):
+        from test_kda import _varlen_lengths
+        lengths = _varlen_lengths(total, num_seqs)
+    else:
+        lengths = [total // num_seqs] * num_seqs
+    cu, cu_host = _cu_seqlens_from_lengths(lengths, npu_device)
 
     op = KDAChunkPrefill(heads)
 
