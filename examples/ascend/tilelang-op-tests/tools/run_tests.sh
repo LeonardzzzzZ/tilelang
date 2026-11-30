@@ -6,12 +6,12 @@
 #   bash run_tests.sh                 # 克隆/更新仓库并执行 testcases.txt 全部用例
 #
 # 可配环境变量 (均有默认值):
-#   REPO_URL           仓库地址 (本副本默认 github 上的 LeonardzzzzZ/tilelang;
-#                      独立仓布局: gitcode 上的 tilelang-op-tests)
+#   REPO_URL           仓库地址 (默认 gitcode 上的 tilelang-op-tests;
+#                      github 大仓嵌套布局: https://github.com/LeonardzzzzZ/tilelang.git)
 #   GIT_TOKEN          访问令牌 (私有仓需要; 会注入 https 克隆 URL)
-#   GIT_USER           https 认证用户名 (默认 oauth2; PAT 作为密码)
-#   REPO_BRANCH        克隆/更新的分支 (本副本默认 tilelang-op-tests;
-#                      独立仓布局用 main)
+#   GIT_USER           https 认证用户名 (默认 oauth2; gitcode 也可用账号名)
+#   REPO_BRANCH        克隆/更新的分支 (独立仓默认 main; github 嵌套布局
+#                      用 tilelang-op-tests)
 #   SUITE_REL_PATH     测试套件相对仓库根的路径 (独立仓默认为空; github 嵌套
 #                      布局为 examples/ascend/tilelang-op-tests)
 #   PYTHON             python 解释器 (默认 python3; 有 conda/venv 时按需指定)
@@ -39,7 +39,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_NAME="tilelang-op-tests"
 REPO_DIR="${SCRIPT_DIR}/${REPO_NAME}"
-REPO_URL="${REPO_URL:-https://github.com/LeonardzzzzZ/tilelang.git}"
+REPO_URL="${REPO_URL:-https://gitcode.com/leonardzzZ/tilelang-op-tests.git}"
 GIT_TOKEN="${GIT_TOKEN:-}"
 GIT_USER="${GIT_USER:-oauth2}"
 PYTHON="${PYTHON:-python3}"
@@ -47,12 +47,12 @@ TESTCASES_FILE="${TESTCASES_FILE:-testcases.txt}"
 CASE_TIMEOUT="${CASE_TIMEOUT:-1800}"
 EXTRA_PYTEST_ARGS="${EXTRA_PYTEST_ARGS:-}"
 REGENERATE_CASES="${REGENERATE_CASES:-0}"
-# 布局适配 (本副本嵌在 tilelang 大仓中):
-#   本布局 (github fork):     REPO_BRANCH=tilelang-op-tests,
-#                            SUITE_REL_PATH=examples/ascend/tilelang-op-tests
-#   独立仓布局 (gitcode):     REPO_BRANCH=main, SUITE_REL_PATH="" (套件即仓库根)
-REPO_BRANCH="${REPO_BRANCH:-tilelang-op-tests}"
-SUITE_REL_PATH="${SUITE_REL_PATH:-examples/ascend/tilelang-op-tests}"
+# 布局适配:
+#   独立仓布局 (本仓库):      REPO_BRANCH=main, SUITE_REL_PATH="" (套件即仓库根)
+#   大仓嵌套布局 (github fork 的 tilelang 仓): REPO_BRANCH=tilelang-op-tests,
+#   SUITE_REL_PATH=examples/ascend/tilelang-op-tests (套件在大仓子目录下)
+REPO_BRANCH="${REPO_BRANCH:-main}"
+SUITE_REL_PATH="${SUITE_REL_PATH:-}"
 
 TS="$(date +%Y%m%d_%H%M%S)"
 LOG_DIR="${SCRIPT_DIR}/logs/${TS}"

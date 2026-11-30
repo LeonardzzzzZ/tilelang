@@ -21,6 +21,9 @@ tilelang-op-tests/
 │   └── test_gqa.py         # 自包含 pytest 脚本: kernel + 参考实现 + 用例表 + 性能计时
 ├── mha/                    # MHA (Multi-Head Attention) 算子
 │   └── test_mha.py         # 自包含 pytest 脚本 (支持静态/动态 shape)
+├── qsa/                    # QSA (Qwen Sparse Attention) 算子
+│   ├── kernel.py           # kernel 实现 (逐字复制自上游, 无改动)
+│   └── test_qsa.py         # 集成 pytest: 正确性 + 动态复用 + 双 tile 交接 + 性能
 ├── dsa/                    # DSA (GLM DSA, DeepSeek Sparse Attention) 算子
 │   ├── test_dsa.py         # 自包含 pytest 脚本 (稀疏注意力, 含 SIMD mask 探针)
 │   ├── test_dsa_gbsa_baseline.py       # GBSA 性能基准 (TND, CANN 9.2.0 实测可用)
@@ -37,8 +40,18 @@ tilelang-op-tests/
 │   ├── worker_tilelang.py         # 独立进程 worker: 仅执行 tilelang GQA
 │   └── worker_triton.py           # 独立进程 worker: 仅执行 triton matmul
 └── standalone/             # 独立单算子测试 (不入回归清单, 显式路径执行, 见 standalone/README.md)
-    └── gemm/
-        └── test_gemm_general.py   # T.gemm 泛化测试 (L1/L0 × dtype × 转置组合)
+    ├── gemm/
+    │   └── test_gemm_general.py      # T.gemm 泛化测试 (L1/L0 × dtype × 转置组合 × 2D~4D)
+    ├── simd/
+        ├── test_simd_vld_general.py  # T.simd.vld 泛化测试 (dist × dtype)
+        ├── test_simd_vld2_general.py # T.simd.vld2 泛化测试 (DINTLV × dtype)
+        ├── test_simd_vsstb_general.py# T.simd.vsstb 泛化测试 (stride × dtype × mask)
+        ├── test_simd_vsts_general.py # T.simd.vsts 泛化测试 (11 dist × mask × dtype)
+        ├── test_simd_vdup_general.py # T.simd.vdup 泛化测试 (ZEROING 13 + MERGING 9)
+        ├── test_simd_vdupv_general.py# T.simd.vdupv 泛化测试 (ZEROING 15 + MERGING 18)
+        └── test_simd_pset_general.py # T.simd.pset 泛化测试 (elem_width × dist)
+    └── l0alloc/
+        └── test_alloc_l0a_general.py # T.alloc_l0a 泛化测试 (IR/容量/运行三层)
 ```
 
 > 后续新增算子时,按 `gqa/`、`mha/` 的模式新增 `<算子名>/test_<算子名>.py` 即可;
@@ -48,15 +61,15 @@ tilelang-op-tests/
 
 ```bash
 # 1. 把 tools/run_tests.sh 单独拷贝到服务器任意目录, 然后:
-bash run_tests.sh                                   # 默认克隆 github tilelang 仓 (tilelang-op-tests 分支) 并全量执行
+bash run_tests.sh                                   # 默认克隆 gitcode 仓库并全量执行
 GIT_TOKEN=<令牌> bash run_tests.sh                  # 私有仓需要令牌 (GIT_USER 可选)
 PYTHON=/path/to/python bash run_tests.sh            # 指定解释器 (conda/venv 等)
 
 # 可选环境变量:
-#   REGENERATE_CASES=1   在服务器上重新收集用例清单 (默认用套件内置 testcases.txt)
+#   REGENERATE_CASES=1   在服务器上重新收集用例清单 (默认用仓库内置 testcases.txt)
 #   CASE_TIMEOUT=1800    单条用例超时秒数
 #   EXTRA_PYTEST_ARGS    附加 pytest 参数
-#   REPO_URL / REPO_BRANCH / SUITE_REL_PATH   指向独立仓等其他布局
+#   REPO_URL             使用内部镜像地址
 ```
 
 产物(均在脚本所在目录):
@@ -104,6 +117,10 @@ pytest mha/test_mha.py -v -s              # MHA 全部用例 (静态 + 动态 + 
 pytest mha/test_mha.py -v -k "dyn"        # 只跑动态 shape 用例
 pytest mha/test_mha.py -v -k "q4097"      # 按 shape 过滤
 
+pytest qsa/test_qsa.py -v -s              # QSA 全部用例 (正确性 + 性能)
+pytest qsa/test_qsa.py -v -k "not perf"   # 跳过性能
+pytest qsa/test_qsa.py -v -k "t4096"      # 按 shape 过滤
+
 pytest dsa/test_dsa.py -v -s              # DSA 全部用例 (回归 + 探针 + perf)
 pytest dsa/test_dsa.py -v -k "not perf"   # 跳过性能
 pytest dsa/test_dsa.py -v -k "vector_mask"  # 只跑 SIMD mask 探针
@@ -120,6 +137,14 @@ pytest mixed_triton_tilelang/test_mixed_deployment.py -v -k same_process
 pytest mixed_triton_tilelang/test_mixed_deployment.py -v -k cross_process
 
 pytest standalone/gemm/test_gemm_general.py -v                # 独立单算子测试 (不入回归清单)
+pytest standalone/l0alloc/test_alloc_l0a_general.py -v        # 独立单算子测试 (不入回归清单)
+pytest standalone/simd/test_simd_vld_general.py -v            # 独立单算子测试 (不入回归清单)
+pytest standalone/simd/test_simd_vld2_general.py -v           # 独立单算子测试 (不入回归清单)
+pytest standalone/simd/test_simd_vsstb_general.py -v          # 独立单算子测试 (不入回归清单)
+pytest standalone/simd/test_simd_vsts_general.py -v           # 独立单算子测试 (不入回归清单)
+pytest standalone/simd/test_simd_vdup_general.py -v           # 独立单算子测试 (不入回归清单)
+pytest standalone/simd/test_simd_vdupv_general.py -v          # 独立单算子测试 (不入回归清单)
+pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子测试 (不入回归清单)
 ```
 
 ## GQA 算子说明
@@ -196,6 +221,30 @@ pytest standalone/gemm/test_gemm_general.py -v                # 独立单算子�
 | 任务数不整除核数 | `dsa_b1_sq3_t257_nb28` |
 | README 性能参考 | `dsa_b1_sq448_t4096`(perf) |
 | 独立用例 | `test_both_halves_of_a_tile_contribute`、`test_vector_mask_flags[256/2048/8192]` |
+
+## QSA 算子说明(qsa)
+
+- kernel 来自 [voidLitchi/tilelang](https://github.com/voidLitchi/tilelang/tree/qsa-exp-test/examples/ascend/qsa)
+  (分支 qsa-exp-test),`kernel.py` 逐字复制(无改动,其导入均为 tilelang 绝对导入)。
+  `test_qsa.py` 整合了上游的 compile.py / testing.py / test_qsa.py / run.py。
+- 契约(Qwen3.8-Flash-Next 固定):24 Q 头 / 2 KV 头 / 组 12 / head_dim 256 /
+  scale 0.0625 / BF16 输入输出 / FP32 累加 / 4-token 稀疏单元 /
+  逻辑宽度 2051 / 物理宽度 2176 / 3 级流水。
+- shape 边界:`tokens ∈ [1, 262144]`,`kv ∈ [4, 4194301]`(int32 GM 偏移上限);
+  `aic_count ∈ (28, 32, 36)`,默认 28(匹配测试卡);动态模式一次编译多 shape 复用。
+- 精度规格:逐元素 `rtol = atol = 1e-2`(上游口径);双 tile 交接回归精确比对(0/0)。
+- 性能:msprof(上游 run.py 口径),30 预热/20 重复;`QSA_BENCH_BACKEND` 可换。
+
+### 用例分布(qsa)
+
+| 分组 | case |
+|---|---|
+| 契约下界/残块 | `qsa_t1_kv4`、`qsa_t3_kv8` |
+| 上游 shape | `qsa_t16_kv2048`(small)、`qsa_t64_kv4096`、`qsa_t128_kv65536`(decode, perf)、`qsa_t4096_kv32768`(prefill, perf) |
+| 动态 shape | `qsa_t128_kv65536_dyn`、`qsa_t4096_kv32768_dyn`(perf) |
+| 中等规模 | `qsa_t256_kv8192` |
+| aic 覆盖 | `qsa_t4096_kv32768_aic32`(上游默认)、`qsa_t16_kv2048_aic36` |
+| 独立用例 | `test_dynamic_shape_reuse`(动态 kernel 跨 shape)、`test_two_tile_handoff`(精确比对) |
 
 ### GBSA 性能基准(dsa/test_dsa_gbsa_baseline.py)
 

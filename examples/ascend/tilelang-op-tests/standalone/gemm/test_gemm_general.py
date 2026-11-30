@@ -29,6 +29,11 @@ allocator anchor 追加传给生成的 host stub，anchor 的 DLPack 设备类�
 - 数据类型：float16 / bfloat16 / float32 / int8 / float8_e4m3fn。
 - 形状：对齐形状、非对齐形状（L1 补零后裁剪、L0 直接按有效区域计算）、
   最小形状、较大形状。
+- 维度：GM 张量 2D~4D（末两维为矩阵维，前导维为批维）。单次 ``T.gemm``
+  的 region 恒为 2D 有效区域（语言层要求前导 region 维为 1，
+  ``tilelang/language/gemm_op.py`` 有显式断言），批维由 kernel 用
+  ``T.serial`` 显式循环逐批切片、片上缓冲跨批复用——与官方 batched
+  测试（``test_tilelang_ascend_batched_nd2nz.py``）用法一致。
 - 输出类型：float32 / float16 / bfloat16（浮点），int32（int8 输入）。
 - 累加：``clear_accum=True`` 与 ``clear_accum=False``（连续两段累加）。
 
@@ -140,15 +145,18 @@ class GemmCase:
     out_dtype    : 输出（GM）类型。
     accumulate   : True 时连续两段 GEMM，第二段 ``clear_accum=False``，
                    期望结果为 2 * op(A) @ op(B)。
+    bdims        : 批维（() = 2D，(B,) = 3D，(B1, B2) = 4D）；A/B/C 的
+                   GM 形状为 ``(*bdims, …矩阵维)``，批维逐批循环计算。
     note         : 备注。
     """
 
     __slots__ = ("id", "entry", "M", "N", "K", "dtype",
-                 "transpose_a", "transpose_b", "out_dtype", "accumulate", "note")
+                 "transpose_a", "transpose_b", "out_dtype", "accumulate",
+                 "bdims", "note")
 
     def __init__(self, id, entry, M, N, K, dtype="float16",
                  transpose_a=False, transpose_b=True,
-                 out_dtype="float32", accumulate=False, note=""):
+                 out_dtype="float32", accumulate=False, bdims=(), note=""):
         self.id = id
         self.entry = entry
         self.M = M
@@ -159,6 +167,7 @@ class GemmCase:
         self.transpose_b = transpose_b
         self.out_dtype = out_dtype
         self.accumulate = accumulate
+        self.bdims = tuple(bdims)
         self.note = note
 
 
@@ -229,6 +238,26 @@ CASES = [
              transpose_a=True, transpose_b=True),
     GemmCase("l0_tt_int8_128x96x64", "l0", 128, 96, 64, dtype="int8",
              transpose_a=True, transpose_b=True, out_dtype="int32"),
+
+    # ---- 维度泛化：GM 张量 3D/4D（批维由 kernel 显式 T.serial 循环）----
+    GemmCase("l1_nt_b2_fp16_64x64x64", "l1", 64, 64, 64, bdims=(2,),
+             note="3D"),
+    GemmCase("l1_nt_b2x3_fp32_32x32x32", "l1", 32, 32, 32, dtype="float32",
+             bdims=(2, 3), note="4D"),
+    GemmCase("l1_nt_b2_fp16_17x19x24_pad", "l1", 17, 19, 24, bdims=(2,),
+             note="3D 非对齐，逐批补零后裁剪"),
+    GemmCase("l0_nn_b2_fp16_64x64x64", "l0", 64, 64, 64,
+             transpose_a=False, transpose_b=False, bdims=(2,), note="3D NN"),
+    GemmCase("l0_nt_b2_fp16_64x64x64", "l0", 64, 64, 64, bdims=(2,),
+             note="3D NT"),
+    GemmCase("l0_nt_b2x3_bf16_64x64x64", "l0", 64, 64, 64, dtype="bfloat16",
+             bdims=(2, 3), note="4D NT"),
+    GemmCase("l0_nt_b2_fp16_64x64x64_accum", "l0", 64, 64, 64, bdims=(2,),
+             accumulate=True, note="3D 逐批累加"),
+    GemmCase("l0_tn_b3_fp16_64x64x64", "l0", 64, 64, 64,
+             transpose_a=True, transpose_b=False, bdims=(3,), note="3D TN"),
+    GemmCase("l0_tt_b2x2_fp16_64x64x64", "l0", 64, 64, 64,
+             transpose_a=True, transpose_b=True, bdims=(2, 2), note="4D TT"),
 ]
 
 
@@ -255,6 +284,8 @@ def _padded(case):
 def _validate(case):
     assert case.entry in ("l1", "l0"), case.id
     assert case.M > 0 and case.N > 0 and case.K > 0, case.id
+    assert len(case.bdims) <= 2, f"{case.id}: 批维至多 2 个（张量 2~4 维）"
+    assert all(b > 0 for b in case.bdims), f"{case.id}: 批维必须为正"
     if case.entry == "l1":
         assert not case.transpose_a and case.transpose_b, \
             f"{case.id}: L1 入口仅支持 NT 组合"
@@ -478,7 +509,277 @@ def _l0_tt(case):
     return kernel
 
 
+# ---------------------------------------------------------------------------
+# kernel 构造（批维版：GM 张量 3D/4D）
+# ---------------------------------------------------------------------------
+#
+# 单次 ``T.gemm`` 的 region 恒为 2D 有效区域（语言层断言前导 region 维为
+# 1），批维由 kernel 用 ``T.serial`` 显式循环逐批切片，片上缓冲跨批复用
+# ——与官方 batched 测试（test_tilelang_ascend_batched_nd2nz.py）用法一致。
+# 3D/4D 分支均为内联语句（前端是 AST 改写式，不使用嵌套辅助函数）。
+
+def _l1_b(case):
+    """L1 入口批维版（仅 NT）：GM (*bd, M, K) / (*bd, N, K) → (*bd, M, N)。"""
+    M, N, K = case.M, case.N, case.K
+    mp, np, kp = _padded(case)
+    bd = case.bdims
+    dt, acc_dt, out_dt = case.dtype, _ACC_DTYPE[case.dtype], case.out_dtype
+    accum = case.accumulate
+
+    @T.prim_func
+    def kernel(
+        A: T.Tensor((*bd, M, K), dt),
+        B: T.Tensor((*bd, N, K), dt),
+        C: T.Tensor((*bd, M, N), out_dt),
+    ):
+        with T.Kernel(1):
+            a = T.alloc_l1((mp, kp), dt)
+            b = T.alloc_l1((np, kp), dt)
+            acc = T.alloc_l0c((mp, np), acc_dt)
+            if dt == "float32":
+                T.set_hf32_mode(None)
+            if len(bd) == 1:
+                for i in T.serial(bd[0]):
+                    T.copy(A[i, :mp, :kp], a)
+                    T.copy(B[i, :np, :kp], b)
+                    T.gemm(a, b, acc, transpose_B=True, clear_accum=True)
+                    if accum:
+                        T.gemm(a, b, acc, transpose_B=True, clear_accum=False)
+                    T.copy(acc[:M, :N], C[i, :M, :N])
+            else:
+                for i in T.serial(bd[0]):
+                    for j in T.serial(bd[1]):
+                        T.copy(A[i, j, :mp, :kp], a)
+                        T.copy(B[i, j, :np, :kp], b)
+                        T.gemm(a, b, acc, transpose_B=True, clear_accum=True)
+                        if accum:
+                            T.gemm(a, b, acc, transpose_B=True,
+                                   clear_accum=False)
+                        T.copy(acc[:M, :N], C[i, j, :M, :N])
+
+    return kernel
+
+
+def _l0_nn_b(case):
+    """L0 NN 批维版：GM (*bd, M, K) / (*bd, K, N) → (*bd, M, N)。"""
+    M, N, K = case.M, case.N, case.K
+    mp, np, kp = _padded(case)
+    bd = case.bdims
+    dt, acc_dt, out_dt = case.dtype, _ACC_DTYPE[case.dtype], case.out_dtype
+    accum = case.accumulate
+
+    @T.prim_func
+    def kernel(
+        A: T.Tensor((*bd, M, K), dt),
+        B: T.Tensor((*bd, K, N), dt),
+        C: T.Tensor((*bd, M, N), out_dt),
+    ):
+        with T.Kernel(1):
+            a = T.alloc_l1((mp, kp), dt)
+            b = T.alloc_l1((kp, np), dt)
+            a0 = T.alloc_l0a((mp, kp), dt)
+            b0 = T.alloc_l0b((kp, np), dt)
+            acc = T.alloc_l0c((mp, np), acc_dt)
+            if dt == "float32":
+                T.set_hf32_mode(None)
+            if len(bd) == 1:
+                for i in T.serial(bd[0]):
+                    T.copy(A[i, :mp, :kp], a)
+                    T.copy(B[i, :kp, :np], b)
+                    T.copy(a, a0)
+                    T.copy(b, b0)
+                    T.gemm(a0[:M, :K], b0[:K, :N], acc[:M, :N],
+                           clear_accum=True)
+                    if accum:
+                        T.gemm(a0[:M, :K], b0[:K, :N], acc[:M, :N],
+                               clear_accum=False)
+                    T.copy(acc[:M, :N], C[i, :M, :N])
+            else:
+                for i in T.serial(bd[0]):
+                    for j in T.serial(bd[1]):
+                        T.copy(A[i, j, :mp, :kp], a)
+                        T.copy(B[i, j, :kp, :np], b)
+                        T.copy(a, a0)
+                        T.copy(b, b0)
+                        T.gemm(a0[:M, :K], b0[:K, :N], acc[:M, :N],
+                               clear_accum=True)
+                        if accum:
+                            T.gemm(a0[:M, :K], b0[:K, :N], acc[:M, :N],
+                                   clear_accum=False)
+                        T.copy(acc[:M, :N], C[i, j, :M, :N])
+
+    return kernel
+
+
+def _l0_nt_b(case):
+    """L0 NT 批维版：GM (*bd, M, K) / (*bd, N, K) → (*bd, M, N)。"""
+    M, N, K = case.M, case.N, case.K
+    mp, np, kp = _padded(case)
+    bd = case.bdims
+    dt, acc_dt, out_dt = case.dtype, _ACC_DTYPE[case.dtype], case.out_dtype
+    accum = case.accumulate
+
+    @T.prim_func
+    def kernel(
+        A: T.Tensor((*bd, M, K), dt),
+        B: T.Tensor((*bd, N, K), dt),
+        C: T.Tensor((*bd, M, N), out_dt),
+    ):
+        with T.Kernel(1):
+            a = T.alloc_l1((mp, kp), dt)
+            b = T.alloc_l1((np, kp), dt)
+            a0 = T.alloc_l0a((mp, kp), dt)
+            b0 = T.alloc_l0b((np, kp), dt)
+            acc = T.alloc_l0c((mp, np), acc_dt)
+            if dt == "float32":
+                T.set_hf32_mode(None)
+            if len(bd) == 1:
+                for i in T.serial(bd[0]):
+                    T.copy(A[i, :mp, :kp], a)
+                    T.copy(B[i, :np, :kp], b)
+                    T.copy(a, a0)
+                    T.copy(b, b0)
+                    T.gemm(a0[:M, :K], b0[:N, :K], acc[:M, :N],
+                           transpose_B=True, clear_accum=True)
+                    if accum:
+                        T.gemm(a0[:M, :K], b0[:N, :K], acc[:M, :N],
+                               transpose_B=True, clear_accum=False)
+                    T.copy(acc[:M, :N], C[i, :M, :N])
+            else:
+                for i in T.serial(bd[0]):
+                    for j in T.serial(bd[1]):
+                        T.copy(A[i, j, :mp, :kp], a)
+                        T.copy(B[i, j, :np, :kp], b)
+                        T.copy(a, a0)
+                        T.copy(b, b0)
+                        T.gemm(a0[:M, :K], b0[:N, :K], acc[:M, :N],
+                               transpose_B=True, clear_accum=True)
+                        if accum:
+                            T.gemm(a0[:M, :K], b0[:N, :K], acc[:M, :N],
+                                   transpose_B=True, clear_accum=False)
+                        T.copy(acc[:M, :N], C[i, j, :M, :N])
+
+    return kernel
+
+
+def _l0_tn_b(case):
+    """L0 TN 批维版：GM (*bd, K, M) / (*bd, K, N) → (*bd, M, N)。"""
+    M, N, K = case.M, case.N, case.K
+    mp, np, kp = _padded(case)
+    bd = case.bdims
+    dt, acc_dt, out_dt = case.dtype, _ACC_DTYPE[case.dtype], case.out_dtype
+    accum = case.accumulate
+
+    @T.prim_func
+    def kernel(
+        A: T.Tensor((*bd, K, M), dt),
+        B: T.Tensor((*bd, K, N), dt),
+        C: T.Tensor((*bd, M, N), out_dt),
+    ):
+        with T.Kernel(1):
+            a = T.alloc_l1((kp, mp), dt)
+            b = T.alloc_l1((kp, np), dt)
+            a0 = T.alloc_l0a((kp, mp), dt)
+            b0 = T.alloc_l0b((kp, np), dt)
+            acc = T.alloc_l0c((mp, np), acc_dt)
+            if dt == "float32":
+                T.set_hf32_mode(None)
+            if len(bd) == 1:
+                for i in T.serial(bd[0]):
+                    T.copy(A[i, :kp, :mp], a)
+                    T.copy(B[i, :kp, :np], b)
+                    T.copy(a, a0)
+                    T.copy(b, b0)
+                    T.gemm(a0[:K, :M], b0[:K, :N], acc[:M, :N],
+                           transpose_A=True, clear_accum=True)
+                    if accum:
+                        T.gemm(a0[:K, :M], b0[:K, :N], acc[:M, :N],
+                               transpose_A=True, clear_accum=False)
+                    T.copy(acc[:M, :N], C[i, :M, :N])
+            else:
+                for i in T.serial(bd[0]):
+                    for j in T.serial(bd[1]):
+                        T.copy(A[i, j, :kp, :mp], a)
+                        T.copy(B[i, j, :kp, :np], b)
+                        T.copy(a, a0)
+                        T.copy(b, b0)
+                        T.gemm(a0[:K, :M], b0[:K, :N], acc[:M, :N],
+                               transpose_A=True, clear_accum=True)
+                        if accum:
+                            T.gemm(a0[:K, :M], b0[:K, :N], acc[:M, :N],
+                                   transpose_A=True, clear_accum=False)
+                        T.copy(acc[:M, :N], C[i, j, :M, :N])
+
+    return kernel
+
+
+def _l0_tt_b(case):
+    """L0 TT 批维版：GM (*bd, K, M) / (*bd, N, K) → (*bd, M, N)。"""
+    M, N, K = case.M, case.N, case.K
+    mp, np, kp = _padded(case)
+    bd = case.bdims
+    dt, acc_dt, out_dt = case.dtype, _ACC_DTYPE[case.dtype], case.out_dtype
+    accum = case.accumulate
+
+    @T.prim_func
+    def kernel(
+        A: T.Tensor((*bd, K, M), dt),
+        B: T.Tensor((*bd, N, K), dt),
+        C: T.Tensor((*bd, M, N), out_dt),
+    ):
+        with T.Kernel(1):
+            a = T.alloc_l1((kp, mp), dt)
+            b = T.alloc_l1((np, kp), dt)
+            a0 = T.alloc_l0a((kp, mp), dt)
+            b0 = T.alloc_l0b((np, kp), dt)
+            acc = T.alloc_l0c((mp, np), acc_dt)
+            if dt == "float32":
+                T.set_hf32_mode(None)
+            if len(bd) == 1:
+                for i in T.serial(bd[0]):
+                    T.copy(A[i, :kp, :mp], a)
+                    T.copy(B[i, :np, :kp], b)
+                    T.copy(a, a0)
+                    T.copy(b, b0)
+                    T.gemm(a0[:K, :M], b0[:N, :K], acc[:M, :N],
+                           transpose_A=True, transpose_B=True,
+                           clear_accum=True)
+                    if accum:
+                        T.gemm(a0[:K, :M], b0[:N, :K], acc[:M, :N],
+                               transpose_A=True, transpose_B=True,
+                               clear_accum=False)
+                    T.copy(acc[:M, :N], C[i, :M, :N])
+            else:
+                for i in T.serial(bd[0]):
+                    for j in T.serial(bd[1]):
+                        T.copy(A[i, j, :kp, :mp], a)
+                        T.copy(B[i, j, :np, :kp], b)
+                        T.copy(a, a0)
+                        T.copy(b, b0)
+                        T.gemm(a0[:K, :M], b0[:N, :K], acc[:M, :N],
+                               transpose_A=True, transpose_B=True,
+                               clear_accum=True)
+                        if accum:
+                            T.gemm(a0[:K, :M], b0[:N, :K], acc[:M, :N],
+                                   transpose_A=True, transpose_B=True,
+                                   clear_accum=False)
+                        T.copy(acc[:M, :N], C[i, j, :M, :N])
+
+    return kernel
+
+
 def _build_kernel(case):
+    if case.bdims:
+        if case.entry == "l1":
+            return _l1_b(case)
+        combo = (case.transpose_a, case.transpose_b)
+        if combo == (False, False):
+            return _l0_nn_b(case)
+        if combo == (False, True):
+            return _l0_nt_b(case)
+        if combo == (True, False):
+            return _l0_tn_b(case)
+        return _l0_tt_b(case)
     if case.entry == "l1":
         return _l1_nt_accum(case) if case.accumulate else _l1_nt(case)
     combo = (case.transpose_a, case.transpose_b)
@@ -507,8 +808,10 @@ def _make_inputs(case, device):
     计算完参考结果后再搬运到 ``device``（NPU）——ascend kernel 的 host stub
     要求输入张量位于目标设备，CPU 张量会触发 allocator anchor 断言失败。
     """
-    a_shape = (case.K, case.M) if case.transpose_a else (case.M, case.K)
-    b_shape = (case.N, case.K) if case.transpose_b else (case.K, case.N)
+    a_shape = (*case.bdims, case.K, case.M) if case.transpose_a else \
+        (*case.bdims, case.M, case.K)
+    b_shape = (*case.bdims, case.N, case.K) if case.transpose_b else \
+        (*case.bdims, case.K, case.N)
     g = torch.Generator(device="cpu").manual_seed(_seed(case))
     tdt = _TORCH_DTYPE[case.dtype]
     if case.dtype == "int8":
@@ -531,10 +834,11 @@ def _reference(case, A, B):
     """
     a = A.detach().to("cpu").to(torch.float32).to(torch.float64)
     b = B.detach().to("cpu").to(torch.float32).to(torch.float64)
+    # 转置末两维（矩阵维），对 2D~4D 通用；torch matmul 按批维逐批计算。
     if case.transpose_a:
-        a = a.transpose(0, 1)
+        a = a.transpose(-2, -1)
     if case.transpose_b:
-        b = b.transpose(0, 1)
+        b = b.transpose(-2, -1)
     ref = a @ b
     if case.accumulate:
         ref = ref * 2
