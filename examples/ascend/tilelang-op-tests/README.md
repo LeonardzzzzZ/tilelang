@@ -24,6 +24,9 @@ tilelang-op-tests/
 ├── qsa/                    # QSA (Qwen Sparse Attention) 算子
 │   ├── kernel.py           # kernel 实现 (逐字复制自上游, 无改动)
 │   └── test_qsa.py         # 集成 pytest: 正确性 + 动态复用 + 双 tile 交接 + 性能
+├── kda/                    # KDA (Kimi Delta Attention) chunk prefill 算子
+│   ├── kda_prefill.py      # kernel 实现 (逐字复制自上游, ~1600 行, 无改动)
+│   └── test_kda.py         # 集成 pytest: kda_ref 参考 + 正确性 + varlen + 性能
 ├── dsa/                    # DSA (GLM DSA, DeepSeek Sparse Attention) 算子
 │   ├── test_dsa.py         # 自包含 pytest 脚本 (稀疏注意力, 含 SIMD mask 探针)
 │   ├── test_dsa_gbsa_baseline.py       # GBSA 性能基准 (TND, CANN 9.2.0 实测可用)
@@ -120,6 +123,10 @@ pytest mha/test_mha.py -v -k "q4097"      # 按 shape 过滤
 pytest qsa/test_qsa.py -v -s              # QSA 全部用例 (正确性 + 性能)
 pytest qsa/test_qsa.py -v -k "not perf"   # 跳过性能
 pytest qsa/test_qsa.py -v -k "t4096"      # 按 shape 过滤
+
+pytest kda/test_kda.py -v -s              # KDA 全部用例 (正确性 + varlen + 性能)
+pytest kda/test_kda.py -v -k "not perf"   # 跳过性能
+pytest kda/test_kda.py -v -k "varlen or vl" # 只跑 varlen 路径
 
 pytest dsa/test_dsa.py -v -s              # DSA 全部用例 (回归 + 探针 + perf)
 pytest dsa/test_dsa.py -v -k "not perf"   # 跳过性能
@@ -245,6 +252,30 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | 中等规模 | `qsa_t256_kv8192` |
 | aic 覆盖 | `qsa_t4096_kv32768_aic32`(上游默认)、`qsa_t16_kv2048_aic36` |
 | 独立用例 | `test_dynamic_shape_reuse`(动态 kernel 跨 shape)、`test_two_tile_handoff`(精确比对) |
+
+## KDA 算子说明(kda)
+
+- kernel 来自 [shakespearjia/tilelang](https://github.com/shakespearjia/tilelang/tree/kdaSupport/examples/ascend/kda)
+  (分支 kdaSupport),`kda_prefill.py`(~1600 行)逐字复制。
+  `test_kda.py` 整合了上游 run_prefill.py 的 kda_ref 参考、输入生成、varlen 工具和容差判定。
+- 契约(Kimi K2/K3 delta rule 线性注意力):B=1 packed BSND,H=HV 偶数,K=V=128,BT=64,
+  BF16 激活 + FP32 raw-gate,sigmoid gate 下界 -5,num_seqs ≤ 1024;
+  cu_seqlens [N+1] int64(省略 = 单序列 [0,T]);初始/最终状态 FP32 [N,H,128,128];
+  28 核卡上 grid 自动取 28 AIC。
+- 精度规格(mixed tolerance,上游口径):`atol=rtol=2^-6`,匹配率 ≥ 99%,`max_abs ≤ 1.0`。
+- 对齐/非对齐路径:序列长度均为 64 的倍数走 **aligned** 全 chunk Cube 路径,
+  否则走 **varlen** 路径(尾部短 chunk 零填充)。
+- 性能:msprof(上游 run_prefill.py 口径),8 预热/20 重复;`KDA_BENCH_BACKEND` 可换。
+
+### 用例分布(kda)
+
+| 分组 | case |
+|---|---|
+| 上游 smoke | `kda_t128_n1_h2`(128 token 单序列,2 chunk) |
+| 上游 correctness(小/中) | `kda_t1024_n16_h12` ~ `kda_t4096_n32_h24`(5 条) |
+| 上游 correctness(大) | `kda_t8192_n64_h12` ~ `kda_t65536_n128_h96`(5 条) |
+| varlen 样本 | `kda_t1024_n4_h12_vl`、`kda_t4096_n8_h24_vl`(非 64 对齐 → varlen 路径) |
+| bench shape(perf) | `kda_t16384_n1_h96`、`kda_t32768_n64_h48` |
 
 ### GBSA 性能基准(dsa/test_dsa_gbsa_baseline.py)
 

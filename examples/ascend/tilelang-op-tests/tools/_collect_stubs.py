@@ -61,6 +61,18 @@ def install():
     torch, stubbed = _ensure_module("torch")
     if stubbed:
         _set_default(torch, bfloat16="bf16", float32="f32", float16="f16", Tensor="Tensor")
+        # ``torch.Tensor | None`` 类型注解 (kda kernel 使用); 用 class 而非 str
+        class _StubTensor:
+            def __class_getitem__(cls, item):
+                return ("tensor", item)
+
+            def __or__(self, other):
+                return ("tensor_or", self, other)
+
+            def __ror__(self, other):
+                return ("tensor_or", other, self)
+
+        torch.Tensor = _StubTensor
     _ensure_module("torch_npu")
 
     # ---- triton / triton-ascend ----

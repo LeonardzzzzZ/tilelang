@@ -1,10 +1,11 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-11-30 11:41:16
-# 用例总数: 141
+# 生成时间: 2026-11-30 14:33:01
+# 用例总数: 159
 #   dsa/test_dsa.py: 21
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
 #   gqa/test_gqa.py: 16
+#   kda/test_kda.py: 18
 #   mha/test_mha.py: 12
 #   mhc/test_mhc.py: 60
 #   mixed_triton_tilelang/test_mixed_deployment.py: 7
@@ -63,6 +64,24 @@ gqa/test_gqa.py::test_gqa_perf[s1-8192_g-28_s2-8192]
 gqa/test_gqa.py::test_gqa_perf[s1-7168_g-32_s2-8192]
 gqa/test_gqa.py::test_gqa_perf[s1-7168_g-32_s2-7168]
 gqa/test_gqa.py::test_gqa_perf[s1-8192_g-32_s2-8192]
+kda/test_kda.py::test_case_configs_satisfy_kernel_constraints
+kda/test_kda.py::test_kda_correctness[kda_t128_n1_h2]
+kda/test_kda.py::test_kda_correctness[kda_t1024_n16_h12]
+kda/test_kda.py::test_kda_correctness[kda_t2048_n16_h48]
+kda/test_kda.py::test_kda_correctness[kda_t2048_n32_h24]
+kda/test_kda.py::test_kda_correctness[kda_t4096_n16_h12]
+kda/test_kda.py::test_kda_correctness[kda_t4096_n32_h24]
+kda/test_kda.py::test_kda_correctness[kda_t8192_n64_h12]
+kda/test_kda.py::test_kda_correctness[kda_t16384_n32_h24]
+kda/test_kda.py::test_kda_correctness[kda_t32768_n64_h48_0]
+kda/test_kda.py::test_kda_correctness[kda_t32768_n128_h12]
+kda/test_kda.py::test_kda_correctness[kda_t65536_n128_h96]
+kda/test_kda.py::test_kda_correctness[kda_t1024_n4_h12_vl]
+kda/test_kda.py::test_kda_correctness[kda_t4096_n8_h24_vl]
+kda/test_kda.py::test_kda_correctness[kda_t16384_n1_h96]
+kda/test_kda.py::test_kda_correctness[kda_t32768_n64_h48_1]
+kda/test_kda.py::test_kda_perf[kda_t16384_n1_h96]
+kda/test_kda.py::test_kda_perf[kda_t32768_n64_h48]
 mha/test_mha.py::test_case_configs_satisfy_kernel_constraints
 mha/test_mha.py::test_mha_correctness[mha_static_q128-k128]
 mha/test_mha.py::test_mha_correctness[mha_static_q256-k256]
