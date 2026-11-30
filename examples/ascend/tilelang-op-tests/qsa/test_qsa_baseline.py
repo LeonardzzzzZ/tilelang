@@ -143,11 +143,11 @@ def _ref_rows(q, k, v, indices, rows):
 
     group = NUM_HEADS // NUM_KV_HEADS
     qf = q.float().view(q.shape[0], NUM_KV_HEADS, group, HEAD_DIM)
-    out = torch.empty((len(rows), NUM_HEADS, HEAD_DIM), dtype=torch.float32, device=q.device)
+    out = torch.zeros((len(rows), NUM_KV_HEADS, group, HEAD_DIM),
+                      dtype=torch.float32, device=q.device)
     for out_pos, row in enumerate(rows):
         ids = indices[row][indices[row] >= 0].long()
         if ids.numel() == 0:
-            out[out_pos].zero_()
             continue
         scores = torch.einsum("hgd,nhd->hgn", qf[row], k[ids].float()) * (HEAD_DIM**-0.5)
         probs = scores.softmax(dim=-1)
