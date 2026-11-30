@@ -23,7 +23,8 @@ tilelang-op-tests/
 │   ├── fia_compare_worker.py   # GQA vs FIA 对标子进程 worker (新进程内先入 FIA 再首次 NPU 操作)
 │   └── test_gqa_baseline.py    # GQA vs ops-transformer FIA 性能基准 pytest 包装
 ├── mha/                    # MHA (Multi-Head Attention) 算子
-│   └── test_mha.py         # 自包含 pytest 脚本 (支持静态/动态 shape)
+│   ├── test_mha.py         # 自包含 pytest 脚本 (支持静态/动态 shape)
+│   └── test_mha_baseline.py  # 性能对标 ops-transformer flash_attn
 ├── qsa/                    # QSA (Qwen Sparse Attention) 算子
 │   ├── kernel.py           # kernel 实现 (逐字复制自上游, 无改动)
 │   └── test_qsa.py         # 集成 pytest: 正确性 + 动态复用 + 双 tile 交接 + 性能
@@ -234,6 +235,20 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | 静态·28 核适配 | `mha_static_q3584-k3584`(M tiles=28,默认调度天然 28 核)、`mha_static_q7168-k7168_nb28`(M tiles=56,每 block 2 tiles) |
 | 动态 shape | `mha_dyn_q4096-k128_q4097-k128_q4097-k256`(含非对齐 q_len,来自 fork test_mha)、`mha_dyn_q4096-k4096_q7168-k7168`(大 shape) |
 
+#### MHA 性能对标(op-transformer flash_attn)
+
+- 脚本:`mha/test_mha_baseline.py` —— tilelang MHA vs `cann_ops_transformer.ops.flash_attn`,
+  7 个对齐点(单头 H=1 三档 + GQA 形态多 q head H=8/16 两档 + 大 KV 两档)。
+- 调用方式:先 `flash_attn_metadata(num_heads_q, num_heads_kv, head_dim=128, ...)` 生成
+  metadata,再 `flash_attn(q, k, v, metadata=..., softmax_scale=1/sqrt(128), layout_*=BSND
+  , mask_mode=0)`,BSND `[B=1, S, H, 128]` 输入;tilelang 侧逐头复用同一编译 kernel。
+- 求同:双侧同一份 BF16 输入、同一 softmax scale、`mask_mode=0`(全量注意力,对齐
+  tilelang MHA 无因果 mask)。
+- 限制:`flash_attn` 仅 Ascend 950PR/950DT 支持(A3/A2/910 不支持),不可用时优雅 skip,
+  不阻塞主套件;`MHA_FA_BASELINE=0` 强制跳过,`MHA_FA_ROUNDS` / `MHA_FA_ASSERT_FASTER`
+  控制轮数与"必须更快"断言。
+- 运行:`pytest mha/test_mha_baseline.py -v -s`
+
 ## DSA 算子说明(dsa)
 
 - kernel 实现来自 [HhpPCc007/tilelang-asc](https://github.com/HhpPCc007/tilelang-asc/blob/3c34da6ee7bd102f91b85f2fa46bdc5e71b0b96a/examples/ascend/glm_dsa/core.py)
@@ -357,14 +372,21 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | Decode 专项 | 变长 topk_length(零长度行)、全无效索引 |
 | 性能 | prefill 1 条 + decode 1 条 |
 
-### 性能基准(KDA / QSA / GQA-FIA / MLA)
+### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA)
 
 | 算子 | 基准脚本 | 对标算子 | 状态 |
 |---|---|---|---|
+| MHA | `mha/test_mha_baseline.py` | `cann_ops_transformer.ops.flash_attn` (Ascend 950 系列) | ✅ 可用(7 条用例, 不支持平台优雅 skip) |
 | GQA | `gqa/test_gqa_baseline.py` | ops-transformer `fused_infer_attention_score` 构建的 **FIA V5**(`aclnnFusedInferAttentionScoreV5`) | ✅ 需已安装 FIA vendor,缺失优雅 skip(6 条用例) |
 | KDA | `kda/test_kda_baseline.py` | `cann_ops_transformer.ops.chunk_kda_fwd` | ✅ 可用(11 条用例, 规格网格代表点) |
 | QSA | `qsa/test_qsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(12 条用例, requests 规格点) |
 | MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` | ⚠️ 适配层待完成(tilelang 侧已正常计时) |
+
+- MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、同 seed 同输入、
+  `softmax_scale=1/sqrt(D)`、`mask_mode=0` 全量注意力),双侧对齐 tilelang MHA
+  单头 kernel(tilelang 逐头复用同一编译产物),msprof 2/5;7 条基准点覆盖
+  H=1 小/中/28 核适配、GQA 形态 H=8/16、大 KV(16K 上下文)。
+  仅 Ascend 950PR/950DT 支持,不可用时优雅 skip(不阻塞主套件)
 
 - GQA 基准:对标 ops-transformer 源码构建安装的 FIA V5(50 参数 ABI, BSND、B=1、
   KV head=1),调用方式与运行时绑定逐字参照 `gqa_demo` 仓库的
