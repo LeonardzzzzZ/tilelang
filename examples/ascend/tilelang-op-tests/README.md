@@ -27,6 +27,13 @@ tilelang-op-tests/
 ├── kda/                    # KDA (Kimi Delta Attention) chunk prefill 算子
 │   ├── kda_prefill.py      # kernel 实现 (逐字复制自上游, ~1600 行, 无改动)
 │   └── test_kda.py         # 集成 pytest: kda_ref 参考 + 正确性 + varlen + 性能
+├── mla/                    # MLA (Sparse Multi-head Latent Attention) 算子
+│   ├── prefill.py          # Prefill kernel (逐字复制, ~84KB)
+│   ├── decode.py           # Decode kernel (逐字复制, ~87KB)
+│   ├── _example_inputs.py  # 共享输入工具 (sink/topk_length)
+│   ├── example_prefill.py  # Prefill 输入/参考/校验
+│   ├── example_decode.py   # Decode 输入/参考/校验 (FP8/FP4 cache)
+│   └── test_mla.py         # 集成 pytest: prefill + decode 正确性 + 性能
 ├── dsa/                    # DSA (GLM DSA, DeepSeek Sparse Attention) 算子
 │   ├── test_dsa.py         # 自包含 pytest 脚本 (稀疏注意力, 含 SIMD mask 探针)
 │   ├── test_dsa_gbsa_baseline.py       # GBSA 性能基准 (TND, CANN 9.2.0 实测可用)
@@ -127,6 +134,11 @@ pytest qsa/test_qsa.py -v -k "t4096"      # 按 shape 过滤
 pytest kda/test_kda.py -v -s              # KDA 全部用例 (正确性 + varlen + 性能)
 pytest kda/test_kda.py -v -k "not perf"   # 跳过性能
 pytest kda/test_kda.py -v -k "varlen or vl" # 只跑 varlen 路径
+
+pytest mla/test_mla.py -v -s              # MLA 全部 (prefill + decode)
+pytest mla/test_mla.py -v -k "prefill"    # 只跑 prefill
+pytest mla/test_mla.py -v -k "decode"     # 只跑 decode
+pytest mla/test_mla.py -v -k "not perf"   # 跳过性能
 
 pytest dsa/test_dsa.py -v -s              # DSA 全部用例 (回归 + 探针 + perf)
 pytest dsa/test_dsa.py -v -k "not perf"   # 跳过性能
@@ -276,6 +288,33 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | 上游 correctness(大) | `kda_t8192_n64_h12` ~ `kda_t65536_n128_h96`(5 条) |
 | varlen 样本 | `kda_t1024_n4_h12_vl`、`kda_t4096_n8_h24_vl`(非 64 对齐 → varlen 路径) |
 | bench shape(perf) | `kda_t16384_n1_h96`、`kda_t32768_n64_h48` |
+
+## MLA 算子说明(mla)
+
+- kernel 来自 [HelloWorld07-7/tilelang-asc](https://github.com/HelloWorld07-7/tilelang-asc/tree/570722dbc588f2584ec632b6915cbc57132c69b4/examples/ascend/mla)
+  (commit 570722d),`prefill.py`(~84KB)+ `decode.py`(~87KB)逐字复制。
+  `test_mla.py` 整合上游测试并增加用例表/性能用例。
+- 契约(DeepSeek-V4.1-Flash sparse MLA):64 Q 头 / 1 KV 头 / head_dim=d_v=512 /
+  sm_scale=1/sqrt(512) / index_topk=512 / T 为 64 的正倍数。
+- **Prefill**:Q `[Sq,64,512]` BF16 / KV `[Skv,1,512]` BF16 / indices `[Sq,1,T]` int32;
+  输出 O + max_logits + lse;Sq/Skv/T 动态。
+- **Decode**:Q `[B,1,64,512]` BF16 / FP8 KV cache(E4M3 代码 + E8M0 scale,528B/token);
+  B/T 动态,query 固定 1;支持可选 FP8/FP4 extra cache。
+- 精度规格:O rtol=atol=2e-2(BF16);max_logits/lse atol=3e-2(FP32)。
+- 性能:msprof_detail,30 预热/100 重复(上游 example 口径)。
+- 对标 ops-transformer:[sparse_flash_mla](https://gitcode.com/cann/ops-transformer/tree/master/attention/sparse_flash_mla)
+  + [metadata](https://gitcode.com/cann/ops-transformer/tree/master/attention/sparse_flash_mla_metadata)
+  (API 契约差异较大,基准脚本后续按需补充)。
+
+### 用例分布(mla)
+
+| 分组 | case |
+|---|---|
+| Prefill 正确性 | `sq16_kv1024_t128`、`sq8_kv4096_t512_sink`、`sq3_kv512_t192`、`sq32_kv4096_t512_sink`(perf)、`sq1_kv64_t64`(最小)、`sq128_kv8192_t512_sink`(大) |
+| Prefill 专项 | 变长 topk_length(零长度行)、全无效索引 |
+| Decode 正确性 | `b1_t64_tok256_p2`、`b2_t128_tok1024_p3_sink_int8`、`b1_t192_tok512_p8_fp8e4m3fn`、`b1_t128_tok512_p2`(perf)、`b1_t64_tok128_p2`(小)、`b4_t256_tok2048_p4_sink`(大) |
+| Decode 专项 | 变长 topk_length(零长度行)、全无效索引 |
+| 性能 | prefill 1 条 + decode 1 条 |
 
 ### GBSA 性能基准(dsa/test_dsa_gbsa_baseline.py)
 

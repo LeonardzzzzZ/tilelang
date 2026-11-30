@@ -60,7 +60,12 @@ def install():
     # ---- torch ----
     torch, stubbed = _ensure_module("torch")
     if stubbed:
-        _set_default(torch, bfloat16="bf16", float32="f32", float16="f16", Tensor="Tensor")
+        _set_default(
+            torch,
+            bfloat16="bf16", float32="f32", float16="f16",
+            uint8="u8", int8="i8", int16="i16", int32="i32", int64="i64",
+            float8_e4m3fn="fp8e4m3", bool="bool", float64="f64",
+        )
         # ``torch.Tensor | None`` 类型注解 (kda kernel 使用); 用 class 而非 str
         class _StubTensor:
             def __class_getitem__(cls, item):
