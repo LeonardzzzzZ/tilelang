@@ -10,12 +10,13 @@
 
 对标口径 (用户规格):
     [prefill] tilelang flash_mla_sparse_fwd vs ops sparse_flash_mla (同 BF16 输入):
-        双侧同一份 Q [Sq,64,512] / KV [Skv,1,512] BF16 / indices [Sq,1,T] int32;
-        ops 侧走 TND 布局 (q/cmp_kv/cmp_sparse_indices 形态与 tilelang 输入一致,
-        零布局转换), cu_seqlens_q=[0,Sq] / cu_seqlens_cmp_kv=[0,Skv] + metadata;
-        ops CSA 场景要求 has_ori_kv=True (官方 paramset 三场景均传 ori):
-        附一个 128-token 占位滑窗 KV (ori_mask_mode=4 + win, 计算量相对 cmp 侧
-        可忽略), 真实稀疏 KV 走 cmp 侧 (cmp_mask_mode=0 全量可见);
+        双侧同一份 Q [Sq,64,512] / KV [Skv,1,512] BF16 / indices [Sq,1,T] int32
+        (TND 形态零布局转换); indices 为"无 -1 全有效"随机索引 (双侧共用) ——
+        ops 的 cmp_topk_length 语义要求有效索引为前缀 (官方 -1 仅在尾部),
+        散布 -1 会触发 ops mask=0 路径 aicore 越界 (mla/ops_probe.py 探测结论);
+        ops 侧 CSA 场景要求 has_ori_kv=True: 附 128-token 占位滑窗 KV
+        (ori_mask_mode=4 + win, 计算量相对 cmp 侧可忽略), 真实稀疏 KV 走
+        cmp 侧 (cmp_kv = 全量 KV, ratio=1, mask=0 全量可见, K=T 对齐计算量);
         metadata 计时外生成; do_bench(msprof_detail, 30/100)。
     [decode] tilelang flash_mla_with_kvcache vs ops sparse_flash_mla
         (ops 侧反量化预处理计入时间, 用户口径: 标杆不支持 FP8 KV):
@@ -23,7 +24,7 @@
         ops 计时内 = FP8 反量化 (dequantize → [tokens,512] BF16)
                     + B>1 的 BSND 布局复制 ([B,tokens,1,512])
                     + sparse_flash_mla 主算子 (BSND + seqused 三件套 + metadata,
-                      同样附 128-token ori 占位滑窗 KV);
+                      同样附 128-token ori 占位滑窗 KV; indices 同样无 -1);
         同一份 q [B,1,64,512] BF16 / indices [B,1,T] int32。
     ratio = ops_ms / tilelang_ms, > 1 表示 tilelang 更快 (用户要求 > 1.0x)。
     ops 侧调用失败时打印完整错误后优雅 skip (便于按实际版本调整参数)。
@@ -52,7 +53,6 @@ try:
         NUM_HEADS,
         HEAD_DIM,
         SM_SCALE,
-        make_prefill_inputs,
         make_sink,
     )
     from example_decode import (
@@ -191,14 +191,19 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
         pytest.skip("NPU 设备处于错误状态 (前序用例 aicore 异常; 重启 pytest 会话重跑)")
     print(f"\n[baseline] {tag}: Sq={seq_len}, Skv={kv_len}, T={index_width}, H=64, D=512 (prefill spec)")
 
-    # 双侧同一份 BF16 输入 (TND 形态与 tilelang 输入一致, 零布局转换)
-    q, kv, indices, _ = make_prefill_inputs(seq_len, kv_len, index_width)
+    # 双侧同一份 BF16 输入 (TND 形态与 tilelang 输入一致, 零布局转换)。
+    # indices 双侧共用一份"无 -1 全有效"随机索引 (ops 的 cmp_topk_length 语义
+    # 要求有效索引为前缀, 官方 -1 仅出现在尾部; make_prefill_inputs 的 ::32=-1
+    # 散布无效位会触发 ops mask=0 路径 aicore 越界, 见 mla/ops_probe.py 探测结论)
+    g = torch.Generator().manual_seed(20260808)
+    q = torch.randn(seq_len, NUM_HEADS, HEAD_DIM, generator=g, dtype=torch.bfloat16)
+    kv = torch.randn(kv_len, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16)
+    indices = torch.randint(0, kv_len, (seq_len, 1, index_width), generator=g, dtype=torch.int32)
     q, kv, indices = (tensor.to(npu_device) for tensor in (q, kv, indices))
 
     # ops 侧 CSA 场景要求 has_ori_kv=True (官方 paramset 三场景均传 ori):
     # 给一个占位滑窗 KV (128 token, 计算量相对 cmp 侧可忽略), 真实稀疏 KV 走 cmp 侧
     ori_len = 128
-    g = torch.Generator().manual_seed(20260808)
     ori_kv = (torch.randn(ori_len, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16) * 0.1).to(npu_device)
 
     # 主算子要求 sinks 必传 (EZ0037): 双侧同一份 [64] FP32 权重 (对应 attn_sink)
