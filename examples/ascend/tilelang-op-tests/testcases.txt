@@ -1,10 +1,11 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-11-30 18:27:17
-# 用例总数: 212
+# 生成时间: 2026-11-30 19:47:19
+# 用例总数: 219
 #   dsa/test_dsa.py: 21
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
 #   gqa/test_gqa.py: 16
+#   gqa/test_gqa_baseline.py: 7
 #   kda/test_kda.py: 18
 #   kda/test_kda_baseline.py: 8
 #   mha/test_mha.py: 12
@@ -68,6 +69,13 @@ gqa/test_gqa.py::test_gqa_perf[s1-8192_g-28_s2-8192]
 gqa/test_gqa.py::test_gqa_perf[s1-7168_g-32_s2-8192]
 gqa/test_gqa.py::test_gqa_perf[s1-7168_g-32_s2-7168]
 gqa/test_gqa.py::test_gqa_perf[s1-8192_g-32_s2-8192]
+gqa/test_gqa_baseline.py::test_case_configs_satisfy_kernel_constraints
+gqa/test_gqa_baseline.py::test_gqa_perf_vs_fia[gqa_fia_s1-7168_g-32_s2-7168_nb28]
+gqa/test_gqa_baseline.py::test_gqa_perf_vs_fia[gqa_fia_s1-8192_g-28_s2-8192_nb28]
+gqa/test_gqa_baseline.py::test_gqa_perf_vs_fia[gqa_fia_s1-7168_g-32_s2-8192_nb28]
+gqa/test_gqa_baseline.py::test_gqa_perf_vs_fia[gqa_fia_s1-8192_g-32_s2-8192_nb32]
+gqa/test_gqa_baseline.py::test_gqa_perf_vs_fia[gqa_fia_s1-896_g-32_s2-2048_nb28]
+gqa/test_gqa_baseline.py::test_gqa_perf_vs_fia[gqa_fia_s1-1024_g-8_s2-1024]
 kda/test_kda.py::test_case_configs_satisfy_kernel_constraints
 kda/test_kda.py::test_kda_correctness[kda_t128_n1_h2]
 kda/test_kda.py::test_kda_correctness[kda_t1024_n16_h12]

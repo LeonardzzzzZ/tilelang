@@ -18,7 +18,10 @@ tilelang-op-tests/
 │   ├── summarize_results.py      # 汇总日志 → 统计打屏 + CSV/Markdown 表格
 │   └── _collect_stubs.py         # 收集期依赖 stub 插件 (真实导入优先, 缺失才 stub)
 ├── gqa/                    # GQA (Grouped-Query Attention) 算子
-│   └── test_gqa.py         # 自包含 pytest 脚本: kernel + 参考实现 + 用例表 + 性能计时
+│   ├── test_gqa.py         # 自包含 pytest 脚本: kernel + 参考实现 + 用例表 + 性能计时
+│   ├── fia_online_build/   # FIA 运行时绑定层 (逐字复制自 gqa_demo 仓库, 支撑对标用例)
+│   ├── fia_compare_worker.py   # GQA vs FIA 对标子进程 worker (新进程内先入 FIA 再首次 NPU 操作)
+│   └── test_gqa_baseline.py    # GQA vs ops-transformer FIA 性能基准 pytest 包装
 ├── mha/                    # MHA (Multi-Head Attention) 算子
 │   └── test_mha.py         # 自包含 pytest 脚本 (支持静态/动态 shape)
 ├── qsa/                    # QSA (Qwen Sparse Attention) 算子
@@ -184,6 +187,25 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
   精度容差 `atol = rtol = 1.6e-2`,均由用例默认值承载(不在测试函数里写死),
   需变更时在单个 case 中显式指定。
 - 正确性判据(逐元素):`|out - ref| <= atol + rtol * |ref|`(对比 torch SDPA)。
+- FIA 性能基准(`gqa/test_gqa_baseline.py`):对标 ops-transformer 源码构建安装的
+  **FIA V5**(`aclnnFusedInferAttentionScoreV5`,50 参数 ABI,BSND、B=1、KV head=1),
+  调用方式参照 [gqa_demo](https://gitcode.com/HelloWorld07-7/gqa_demo) 的
+  `compare_gqa_fia.py`,运行时绑定(FIA context / ctypes ACLNN 桥)逐字复制自其
+  `fia_online_build/`。FIA 必须在进程内**首次 NPU 操作前**进入、一进程绑定一组
+  vendor/CANN,因此每个基准点运行在独立子进程
+  (`gqa/fia_compare_worker.py`)。双侧同 seed 输入(Q [S1*G,128] / K,V [S2,128],
+  BF16),tilelang 侧复用本文件 kernel,FIA 侧 BSND `(1,S1,G,D)` / `(1,S2,1,D)`,
+  scale=1/sqrt(D);精度判据 `atol=rtol=1.6e-2`(与正确性用例一致),性能 do_bench
+  msprof(tilelang 30w/20r、FIA 10w/20r),`ratio = FIA / TileLang`,> 1 表示 tilelang 更快:
+  ```bash
+  pytest gqa/test_gqa_baseline.py -v -s                  # 6 个基准点
+  GQA_FIA_ROUNDS=3 pytest gqa/test_gqa_baseline.py -v -s        # 多轮
+  GQA_FIA_ASSERT_FASTER=1 GQA_FIA_ROUNDS=3 pytest gqa/test_gqa_baseline.py -v -s
+  ```
+  FIA vendor 需先在服务器上按 gqa_demo 流程构建安装(源码构建 `fused_infer_attention_score`
+  并 install 出 `op_api/lib/libcust_opapi.so`);
+  默认从环境变量 `OPST_VENDOR_ROOT` 读取,其次 `<gqa>/vendors/custom_transformer`;
+  未安装时用例优雅 skip(不阻塞主套件),`GQA_FIA_BASELINE=0` 可强制跳过。
 
 ## MHA 算子说明(mha)
 
@@ -330,20 +352,26 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | Decode 专项 | 变长 topk_length(零长度行)、全无效索引 |
 | 性能 | prefill 1 条 + decode 1 条 |
 
-### 性能基准(KDA / QSA / MLA)
+### 性能基准(KDA / QSA / GQA-FIA / MLA)
 
 | 算子 | 基准脚本 | 对标算子 | 状态 |
 |---|---|---|---|
+| GQA | `gqa/test_gqa_baseline.py` | ops-transformer `fused_infer_attention_score` 构建的 **FIA V5**(`aclnnFusedInferAttentionScoreV5`) | ✅ 需已安装 FIA vendor,缺失优雅 skip(6 条用例) |
 | KDA | `kda/test_kda_baseline.py` | `cann_ops_transformer.ops.chunk_kda_fwd` | ✅ 可用(8 条用例) |
 | QSA | `qsa/test_qsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(12 条用例, requests 规格点) |
 | MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` | ⚠️ 适配层待完成(tilelang 侧已正常计时) |
 
+- GQA 基准:对标 ops-transformer 源码构建安装的 FIA V5(50 参数 ABI, BSND、B=1、
+  KV head=1),调用方式与运行时绑定逐字参照 `gqa_demo` 仓库的
+  `compare_gqa_fia.py` + `fia_online_build`;每个基准点在独立子进程运行
+  (FIA 必须在进程内首次 NPU 操作前进入),双侧同 seed 输入,BF16,
+  判据 `atol=rtol=1.6e-2`,do_bench msprof(tilelang 30w/20r, FIA 10w/20r);
 - KDA 基准:上游 `bench_kda_ascendc_vs_tilelang.py` 调用方式,双侧相同输入,msprof 2/5
 - QSA 基准:上游 `compare_gbsa.py` 调用方式,GBSA 需 metadata,msprof 10/20;
   基准点全部为 requests 形式 (泛化规格范围):decode 24K/256K/1M、B=32/128 批量、
   prefill 32K/256K/1M/T=32K、混合 C03、混合 prefill、超 1M 总量(12 条)
 - MLA 基准:ops 侧 `sparse_flash_mla` 使用 ori/cmp 双 cache + metadata,适配层需按实际版本调整
-- 三者均支持 `*_GBSA_ROUNDS`(多轮)和 `*_GBSA_ASSERT_FASTER`(验收断言)
+- 均支持 `*_ROUNDS`(多轮)和 `*_ASSERT_FASTER`(验收断言)
 
 ### GBSA 性能基准(dsa/test_dsa_gbsa_baseline.py)
 
@@ -405,6 +433,7 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | 中 shape | `s1-1024_g-8_s2-1024`、`s1-512_g-4_s2-1024`(非方阵) |
 | 28 核专项(num_blocks=28) | `s1-128_g-28_s2-1024`(1 tile/核)、`s1-896_g-32_s2-2048`(8 tiles/核)、`s1-8192_g-28_s2-8192`、`s1-7168_g-32_s2-8192`、`s1-7168_g-32_s2-7168`(方形,均 64 tiles/核) |
 | 上游回归参考(num_blocks=32) | `s1-8192_g-32_s2-8192` |
+| FIA 基准(gqa_fia_) | `s1-7168_g-32_s2-7168_nb28`(上游默认)、`s1-8192_g-28_s2-8192_nb28`、`s1-7168_g-32_s2-8192_nb28`(非方阵)、`s1-8192_g-32_s2-8192_nb32`、`s1-896_g-32_s2-2048_nb28`、`s1-1024_g-8_s2-1024`(自动核数) |
 
 ## 混合部署验证说明(mixed_triton_tilelang)
 
