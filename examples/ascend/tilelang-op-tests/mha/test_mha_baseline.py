@@ -3,17 +3,20 @@
 
 对标算子: cann_ops_transformer (或 cann_ops_transformer_custom).ops.flash_attn
 调用方式参照上游 ops-transformer attention/flash_attn 的 torch_extension
-(examples/test_torch_flash_attn.py + proof.md 的 BSND 调用)。
+(examples/test_torch_flash_attn.py 的 BSND 调用)。
 
 依赖: 服务器需安装 cann_ops_transformer (或 cann_ops_transformer_custom) 包,
       且 flash_attn 仅在 Ascend 950PR/950DT 上支持 (A3/A2/910 均不支持,
       op 运行时会在不支持平台上抛错/告警, 脚本统一优雅 skip, 不阻塞主套件)。
 
-对标口径:
-    双侧接收相同的 BF16 输入 (O = softmax(Q@K^T/sqrt(D)) @ V, D=head_dim=128);
-    MHA kernel 为单头 [seq, D], 对标侧用 BSND 多头布局 [B=1, S, H, D] 且
-    每个对齐点 H ∈ {1, 8, 16}: tilelang 逐头调度复用同一编译产物,
-    flash_attn 侧一次调用 (metadata + 主算子);
+对标口径 (用户 MHA 泛化规格):
+    num_heads=1, head_dim=128, scaling=0.0884 (=1/sqrt(128)), 无 causal
+    (全量双向, mask_mode=0), 无 dropout; sq ∈ [128, 64k], T ∈ [128, 64k] 且
+    T%128==0; Q/K/V BF16, O FP32 (tilelang 侧; flash_attn 输出为输入 dtype
+    BF16, 属算子契约差异, 性能对比不受影响)。
+    双侧同一份 BF16 输入: tilelang 侧单头 [sq,128] kernel —— 对齐点静态编译
+    (最优口径, 与 flash_attn 按 shape tiling 一致), 非对齐 sq 点动态编译;
+    flash_attn 侧 BSND [B=1, S, 1, D] (H=1) metadata + 主算子。
     do_bench(msprof, 2 预热 / 5 重复, 上游 bench 口径);
     ratio = flashattn_ms / tilelang_ms, > 1 表示 tilelang 更快。
 
@@ -41,12 +44,9 @@ except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 
 from test_mha import (
-    BLOCK_Q,
-    BLOCK_KV,
     build_mha_kernel,
     validate_case,
 )
-from test_mha import _case_id as _mha_case_id
 
 FA_WARMUP = 2   # 上游 bench 脚本口径
 FA_REPEAT = 5
@@ -54,25 +54,25 @@ TL_WARMUP = FA_WARMUP
 TL_REPEAT = FA_REPEAT
 HEAD_DIM = 128
 
-# 性能基准点: (q_len, kv_len, heads) —— 双侧一致的 shape。
-#   q/k 静态且为 128 的倍数 (MHA kernel 静态要求), kv 对齐由 kernel 硬约束。
-#   heads: tilelang 逐头复用; flash_attn 侧 BSND 多头一次调用。
+# 性能基准点 (用户 MHA 泛化规格): num_heads=1, head_dim=128, scaling=0.0884,
+# 无 causal / 无 dropout; sq ∈ [128, 64k], T ∈ [128, 64k] 且 T%128==0。
+#   对齐点 (sq%128==0): tilelang 静态编译 (最优口径, 与 flash_attn 按 shape
+#   tiling 一致); 非对齐点 (dynamic=True): tilelang 动态编译路径承载。
 BASELINE_CASES = [
-    # -- 单头 (H=1, 与 tilelang kernel 天然对齐) --
-    dict(q_len=1024, kv_len=1024, heads=1),   # 小
-    dict(q_len=4096, kv_len=4096, heads=1),   # 中
-    dict(q_len=7168, kv_len=7168, heads=1),   # 28 核适配 (M tiles=56)
-    # -- GQA 形态: 多 q head (flash_attn 原生多头路径) --
-    dict(q_len=4096, kv_len=4096, heads=8),
-    dict(q_len=7168, kv_len=7168, heads=16),
-    # -- 大 KV (长上下文, mha 规格内) --
-    dict(q_len=4096, kv_len=16384, heads=1),
-    dict(q_len=16384, kv_len=16384, heads=8),
+    dict(q_len=128, kv_len=128),               # sq=T 下界 128
+    dict(q_len=1024, kv_len=1024),             # 小
+    dict(q_len=4096, kv_len=4096),             # 中 (fork 基准, M tiles=32)
+    dict(q_len=7168, kv_len=7168),             # 28 核适配 (M tiles=56)
+    dict(q_len=4097, kv_len=4096, dynamic=True),   # 非对齐 sq (动态编译路径)
+    dict(q_len=8192, kv_len=16384),            # sq<T 长上下文非方阵
+    dict(q_len=32768, kv_len=32768),           # 大
+    dict(q_len=65536, kv_len=65536),           # sq=T 上界 64k×64k
 ]
 
 
 def _case_id(cfg) -> str:
-    return f"mha_fa_q{cfg['q_len']}-k{cfg['kv_len']}-h{cfg['heads']}".lower()
+    mode = "dyn" if cfg.get("dynamic") else "sta"
+    return f"mha_fa_{mode}_q{cfg['q_len']}-k{cfg['kv_len']}".lower()
 
 
 def _load_flash_attn():
@@ -98,21 +98,21 @@ def _bench_ms(fn, backend="msprof"):
     ))
 
 
-def _make_inputs(q_len, kv_len, heads, device, seed=20260808):
-    """同一份 BF16 输入: 返回 per-head 视图 [head][q_len, D] (tilelang 侧)
-    与 BSND 打包张量 (flash_attn 侧)。同 seed 双侧一致。"""
+def _make_inputs(q_len, kv_len, device, seed=20260808):
+    """同一份 BF16 输入 (规格 num_heads=1): tilelang 侧 [seq, D],
+    flash_attn 侧 BSND [B=1, S, 1, D]。同 seed 双侧一致。"""
     g = torch.Generator(device="cpu")
     g.manual_seed(seed)
-    q = (torch.randn(1, q_len, heads, HEAD_DIM, generator=g) * 0.1).to(torch.bfloat16)
-    k = (torch.randn(1, kv_len, heads, HEAD_DIM, generator=g) * 0.1).to(torch.bfloat16)
-    v = (torch.randn(1, kv_len, heads, HEAD_DIM, generator=g) * 0.1).to(torch.bfloat16)
+    q = (torch.randn(q_len, HEAD_DIM, generator=g) * 0.1).to(torch.bfloat16)
+    k = (torch.randn(kv_len, HEAD_DIM, generator=g) * 0.1).to(torch.bfloat16)
+    v = (torch.randn(kv_len, HEAD_DIM, generator=g) * 0.1).to(torch.bfloat16)
     q_d = q.to(device)
     k_d = k.to(device)
     v_d = v.to(device)
-    heads_q = [q_d[0, :, h, :].contiguous() for h in range(heads)]
-    heads_k = [k_d[0, :, h, :].contiguous() for h in range(heads)]
-    heads_v = [v_d[0, :, h, :].contiguous() for h in range(heads)]
-    return (heads_q, heads_k, heads_v), (q_d, k_d, v_d)
+    q_bsnd = q_d.view(1, q_len, 1, HEAD_DIM)
+    k_bsnd = k_d.view(1, kv_len, 1, HEAD_DIM)
+    v_bsnd = v_d.view(1, kv_len, 1, HEAD_DIM)
+    return (q_d, k_d, v_d), (q_bsnd, k_bsnd, v_bsnd)
 
 
 @pytest.fixture(scope="module")
@@ -135,23 +135,24 @@ def test_mha_perf_vs_flashattn(cfg, npu_device):
     except ImportError as exc:
         pytest.skip(f"未安装 can_ops_transformer: {exc}")
 
-    q_len, kv_len, heads = cfg["q_len"], cfg["kv_len"], cfg["heads"]
-    # 静态校验: 双侧 shape 满足 MHA kernel 硬性约束
-    validate_case(dict(shapes=[(q_len, kv_len)]))
+    q_len, kv_len = cfg["q_len"], cfg["kv_len"]
+    dynamic = bool(cfg.get("dynamic", False))
+    # 静态校验: shape 满足 kernel 硬性约束与泛化规格范围
+    kernel_cfg = dict(dynamic=dynamic, shapes=[(q_len, kv_len)])
+    validate_case(kernel_cfg)
     tag = _case_id(cfg)
     scale = 1.0 / math.sqrt(HEAD_DIM)
 
-    print(f"\n[baseline] {tag}: q_len={q_len}, kv_len={kv_len}, heads={heads}, D={HEAD_DIM}")
+    print(f"\n[baseline] {tag}: q_len={q_len}, kv_len={kv_len}, heads=1, D={HEAD_DIM}"
+          f" ({'dynamic' if dynamic else 'static'} compile)")
 
-    per_head, (q_bsnd, k_bsnd, v_bsnd) = _make_inputs(q_len, kv_len, heads, npu_device)
-    heads_q, heads_k, heads_v = per_head
-    kernel_cfg = dict(shapes=[(q_len, kv_len)])
+    (q_t, k_t, v_t), (q_bsnd, k_bsnd, v_bsnd) = _make_inputs(q_len, kv_len, npu_device)
     kernel = build_mha_kernel(kernel_cfg, q_len, kv_len)
 
     try:
         metadata = flash_attn_metadata(
-            num_heads_q=heads,
-            num_heads_kv=heads,
+            num_heads_q=1,
+            num_heads_kv=1,
             head_dim=HEAD_DIM,
             head_dim_v=HEAD_DIM,
             batch_size=1,
@@ -168,8 +169,7 @@ def test_mha_perf_vs_flashattn(cfg, npu_device):
         pytest.skip(f"flash_attn_metadata 运行失败 (平台不支持?): {exc}")
 
     def tilelang_fn():
-        for h in range(heads):
-            kernel(heads_q[h], heads_k[h], heads_v[h])
+        return kernel(q_t, k_t, v_t)
 
     def flashattn_fn():
         return flash_attn(

@@ -44,9 +44,12 @@ kernel 约束 (不满足会在用例表中直接报错)
     MHA_BENCH_BACKEND    性能计时 backend, 默认 msprof_detail, 可换 wall 等
     MHA_BENCH_TORCH      性能用例是否附带 torch SDPA 基准, 默认 1 (开启)
 
-shape 泛化用例表 (MHA_CASES) 当前为占位集合, 覆盖
-    静态 小/中/大、28 核适配 (M tiles 为 28 的倍数)、动态 shape (含非对齐 q_len);
-    具体泛化规格确认后直接替换/扩充该表即可。
+shape 泛化用例表 (MHA_CASES) 按用户规格覆盖:
+    num_heads=1 (静态), head_dim=128 (静态), scaling=0.0884 (≈1/sqrt(128), kernel 默认),
+    causal 无 (全量双向注意力), dropout=0; sq ∈ [128, 64k], T ∈ [128, 64k] 且
+    T%128==0; Q/K/V BF16 [sq|T, 128], O FP32 [sq, 128]。
+    "sq/T 动态" 指 shape 为变维度: 静态编译的对齐点 (q_len%128==0) 与动态编译
+    (T.dynamic 一次编译多 shape 复用) 均在规格内; 非对齐 sq 仅由动态路径承载。
 """
 
 import math
@@ -605,8 +608,9 @@ def ref_program(Q, K, V):
 
 
 # ---------------------------------------------------------------------------
-# 3. shape 泛化用例表
-#    TODO(shape 泛化规格): 占位集合, 规格确认后直接替换/扩充本表。
+# 3. shape 泛化用例表 (用户规格: num_heads=1, head_dim=128, scaling=0.0884,
+#    无 causal / 无 dropout; sq ∈ [128, 64k], T ∈ [128, 64k] 且 T%128==0;
+#    Q/K/V BF16, O FP32。静态对齐点与动态编译均在规格内, 非对齐 sq 走动态)。
 #    字段说明 (dtype / out_dtype / 容差由默认值承载测试规格, 需变更时在
 #    单个 case 中显式覆盖):
 #        dynamic            默认 False; True 时用 T.dynamic 编译一次,
@@ -614,7 +618,7 @@ def ref_program(Q, K, V):
 #        shapes             [(q_len, kv_len), ...], 至少 1 组;
 #                           动态模式 q_len 可非 128 对齐, kv_len 必须对齐;
 #                           静态模式两者均须 128 对齐
-#        out_dtype          输出类型, 默认 float32 (fork MHA 口径),
+#        out_dtype          输出类型, 默认 float32 (规格 O 为 FP32),
 #                           可选 bfloat16 / float16
 #        num_blocks         核数划分, 默认 None (每 core 一个 M tile;
 #                           M tiles=28 的 shape 天然用满 28 核);
@@ -631,20 +635,35 @@ DEFAULT_ATOL = 5e-2  # 精度规格: 绝对容差
 PERF_WARMUP = 30    # 性能计时预热次数 (fork example_mha 口径)
 PERF_REPEAT = 500   # 性能计时重复次数 (fork example_mha 口径)
 
+# MHA 形状泛化规格 (用户提供):
+#     num_heads=1 (静态), head_dim=128 (静态), scaling=0.0884 (=1/sqrt(128) 舍入,
+#     kernel 默认 softmax_scale 即 1/sqrt(128)), causal 无 (全量双向), dropout=0;
+#     sq ∈ [128, 64k] (变维度, 非对齐值走动态编译), T ∈ [128, 64k] 且 T%128==0;
+#     Q/K/V BF16 [sq|T, 128], O FP32 [sq, 128]。
+SQ_MIN = 128        # 规格 sq 下界
+SQ_MAX = 65536      # 规格 sq 上界 (64k)
+KV_MIN = 128        # 规格 T 下界
+KV_MAX = 65536      # 规格 T 上界 (64k)
+
 MHA_CASES = [
-    # -- 静态: 冒烟/小 shape (默认 num_blocks=None, 每 core 一个 M tile) --
+    # -- 静态: 冒烟/小 shape (sq=T=128 规格下界) --
     dict(shapes=[(128, 128)]),     # M tiles=1
     dict(shapes=[(256, 256)]),     # M tiles=2
     dict(shapes=[(1024, 1024)]),   # M tiles=8
-    # -- 静态: fork 原始基准 shape --
+    # -- 静态: fork 原始基准 shape / 28 核适配 --
     dict(shapes=[(4096, 4096)], perf=True),          # M tiles=32
-    # -- 静态: 28 核适配 (M tiles 为 28 的倍数) --
     dict(shapes=[(3584, 3584)]),                      # M tiles=28, 默认调度天然 28 核
     dict(shapes=[(7168, 7168)], num_blocks=28, perf=True),  # M tiles=56, 每 block 2 tiles
     # -- 动态: fork test_mha 的 dynamic 用例 (q_len 含非对齐 4097, kv 须对齐) --
     dict(dynamic=True, shapes=[(4096, 128), (4097, 128), (4097, 256)]),
-    # -- 动态: 大 shape (一次编译, 多 shape 复用) --
-    dict(dynamic=True, shapes=[(4096, 4096), (7168, 7168)], perf=True),
+    # -- 动态: 非对齐 sq + 双向非方阵 (sq<T 与 sq>T) --
+    dict(dynamic=True, shapes=[(4097, 4096), (8192, 16384), (16384, 8192)]),
+    # -- 动态: T 上界 64k (sq<T 长上下文) --
+    dict(dynamic=True, shapes=[(4096, 65536)]),
+    # -- 动态: sq 上界非对齐 65535 (T=64k) --
+    dict(dynamic=True, shapes=[(65535, 65536)]),
+    # -- 动态: 上界 64k×64k (大 shape, perf) --
+    dict(dynamic=True, shapes=[(32768, 32768), (65536, 65536)], perf=True),
 ]
 
 
@@ -665,7 +684,7 @@ def _case_id(cfg: dict) -> str:
 
 
 def validate_case(cfg: dict) -> None:
-    """静态校验 shape 配置满足 kernel 硬性约束, 不满足时给出中文报错."""
+    """静态校验 shape 配置满足 kernel 硬性约束与泛化规格范围, 不满足时给出中文报错."""
     tag = _case_id(cfg)
     dynamic = bool(cfg.get("dynamic", False))
     shapes = cfg.get("shapes")
@@ -683,6 +702,14 @@ def validate_case(cfg: dict) -> None:
             raise ValueError(
                 f"[{tag}] 静态模式 q_len={q_len} 必须能被 block_q={BLOCK_Q} 整除 "
                 f"(动态模式 dynamic=True 才允许非对齐 q_len)"
+            )
+        if not SQ_MIN <= q_len <= SQ_MAX:
+            raise ValueError(
+                f"[{tag}] sq={q_len} 超出泛化规格范围 [{SQ_MIN}, {SQ_MAX}] (128..64k)"
+            )
+        if not KV_MIN <= kv_len <= KV_MAX:
+            raise ValueError(
+                f"[{tag}] T={kv_len} 超出泛化规格范围 [{KV_MIN}, {KV_MAX}] (128..64k)"
             )
 
     nb = cfg.get("num_blocks")
