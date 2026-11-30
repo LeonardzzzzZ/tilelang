@@ -34,11 +34,13 @@ if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
 COMBOS = [
-    ("official", 512),
-    ("scaled", 512),
-    ("fullkv", 512),
-    ("fullkv", 2048),
-    ("fullkv", 8192),
+    # scaled 压缩语义 + 大 K (K=T 对齐 tilelang 计算量; cmp_len=K, ori=4K)
+    ("scaled", 2048),
+    ("scaled", 8192),
+    # fullkv 变量隔离: mask=3 + 官方公式 indices (ratio=1, cmp=全量 2048)
+    ("fullkv_mask3", 512),
+    # fullkv 变量隔离: mask=0 + 前缀有效/尾部-1 indices (ratio=1, cmp=全量 2048)
+    ("fullkv_idx", 512),
 ]
 
 
@@ -56,7 +58,7 @@ def _run_one(mode, k):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--mode", choices=["official", "scaled", "fullkv"], default="official")
+    parser.add_argument("--mode", choices=["official", "scaled", "fullkv", "fullkv_mask3", "fullkv_idx"], default="official")
     parser.add_argument("--k", type=int, default=512)
     args = parser.parse_args()
 
@@ -141,8 +143,8 @@ def _worker(mode, k):
         indices = _gen_official_indices(s1, 1, k, s_ori, s_cmp, ratio, 2).to(device)
         cmp_topk_length = None
     elif mode == "scaled":
-        # official 放大: 压缩语义 Skv=2048 (cmp 512 = 2048/4, residual 0)
-        s1, s_ori, s_cmp = 16, 2048, 512
+        # 压缩语义: cmp_len=K (压缩后), ori=4K (压缩前), K 即索引容量
+        s1, s_ori, s_cmp = 16, 4 * k, k
         ratio, mask = 4, 3
         residual = torch.tensor([0], dtype=torch.int32, device=device)
         q = torch.randn(s1, NUM_HEADS, HEAD_DIM, generator=g, dtype=torch.bfloat16)
@@ -150,7 +152,31 @@ def _worker(mode, k):
         cmp_kv = torch.randn(s_cmp, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16)
         indices = _gen_official_indices(s1, 1, k, s_ori, s_cmp, ratio, 0).to(device)
         cmp_topk_length = None
-    else:  # fullkv: 我们基准语义
+    elif mode == "fullkv_mask3":
+        # fullkv 但换 mask=3 + 官方公式 indices (隔离 mask 变量; ratio=1, cmp=全量)
+        s1, s_ori, s_cmp = 16, 128, 2048
+        ratio, mask = 1, 3
+        residual = None
+        q = torch.randn(s1, NUM_HEADS, HEAD_DIM, generator=g, dtype=torch.bfloat16)
+        ori_kv = torch.randn(s_ori, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16)
+        cmp_kv = torch.randn(s_cmp, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16)
+        indices = _gen_official_indices(s1, 1, k, s_ori, s_cmp, ratio, 0).to(device)
+        cmp_topk_length = None
+    elif mode == "fullkv_idx":
+        # fullkv 但 indices 前缀有效/尾部 -1 (隔离 indices 分布; ratio=1, mask=0)
+        s1, s_ori, s_cmp = 16, 128, 2048
+        ratio, mask = 1, 0
+        residual = None
+        q = torch.randn(s1, NUM_HEADS, HEAD_DIM, generator=g, dtype=torch.bfloat16)
+        ori_kv = torch.randn(s_ori, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16)
+        cmp_kv = torch.randn(s_cmp, 1, HEAD_DIM, generator=g, dtype=torch.bfloat16)
+        indices = torch_full((s1, 1, k), -1)
+        take = min(s_cmp, k)
+        for i in range(s1):
+            indices[i, 0, :take] = torch_randperm(take)[:take]
+        indices = indices.to(device)
+        cmp_topk_length = torch.full((s1, 1), k, dtype=torch.int32, device=device)
+    else:  # fullkv: 我们基准语义 (cmp_kv = 全量 KV, ratio=1, mask=0, randint+::32 -1)
         s1, s_ori, s_cmp = 16, 128, 2048
         ratio, mask = 1, 0
         residual = None
