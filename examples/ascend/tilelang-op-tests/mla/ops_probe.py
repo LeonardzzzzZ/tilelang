@@ -95,7 +95,7 @@ def _worker(k, ratio, mask_mode):
     torch.npu.set_device(0)
     device = torch.device("npu", 0)
 
-    from example_prefill import NUM_HEADS, HEAD_DIM, SM_SCALE, make_prefill_inputs
+    from example_prefill import NUM_HEADS, HEAD_DIM, SM_SCALE, make_prefill_inputs, make_sink
     import importlib
     ops = importlib.import_module("cann_ops_transformer.ops")
 
