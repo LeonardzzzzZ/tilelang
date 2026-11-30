@@ -364,27 +364,39 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 - kernel 来自 [HelloWorld07-7/tilelang-asc](https://github.com/HelloWorld07-7/tilelang-asc/tree/570722dbc588f2584ec632b6915cbc57132c69b4/examples/ascend/mla)
   (commit 570722d),`prefill.py`(~84KB)+ `decode.py`(~87KB)逐字复制。
   `test_mla.py` 整合上游测试并增加用例表/性能用例。
-- 契约(DeepSeek-V4.1-Flash sparse MLA):64 Q 头 / 1 KV 头 / head_dim=d_v=512 /
-  sm_scale=1/sqrt(512) / index_topk=512 / T 为 64 的正倍数。
-- **Prefill**:Q `[Sq,64,512]` BF16 / KV `[Skv,1,512]` BF16 / indices `[Sq,1,T]` int32;
-  输出 O + max_logits + lse;Sq/Skv/T 动态。
-- **Decode**:Q `[B,1,64,512]` BF16 / FP8 KV cache(E4M3 代码 + E8M0 scale,528B/token);
-  B/T 动态,query 固定 1;支持可选 FP8/FP4 extra cache。
-- 精度规格:O rtol=atol=2e-2(BF16);max_logits/lse atol=3e-2(FP32)。
+- **Prefill 泛化规格**(用户):H=64/kv_heads=1/head_dim=d_v=512(静态)、
+  sm_scale=1/sqrt(512)(必传)、**Sq∈[1,64k]**、**Skv∈[2048,1M]**、index_topk=512
+  (静态)、**T∈[2048,8192] T%64==0**、attn_sink `[64]` FP32 可选、topk_length
+  `[Sq]` 可选;Q `[Sq,64,512]` / KV `[Skv,1,512]` BF16(K/V 共用)/ indices
+  `[Sq,1,T]` int32;输出 O `[Sq,64,512]` BF16 + max_logits/lse `[Sq,64]` FP32。
+- **Decode 泛化规格**(用户):H=64/kv=1/D=512、softmax_scale=1/sqrt(512)、Sq=1、
+  **B∈[1,128]**、Nc·P<1M 且 1M 整除、P>1、**T∈[2048,8192] T%64==0**、
+  attn_sink/topk_length 可选、causal=False、is_fp8_kvcache=True、num_splits=None;
+  Q `[B,1,64,512]` BF16 / k_cache `[Nc,P,1,528]` FP8 字节容器 / indices
+  `[B,1,T]` int32,可选 extra_k_cache(FP8 528/FP4 288);输出 O `[B,1,64,512]`
+  BF16 + lse `[B,64,1]` FP32。
+- **精度规格**(用户判据,TileLang vs Torch;`MLA_OUT_TOL`/`MLA_MAXLOG_TOL`/
+  `MLA_LSE_TOL` 可调):prefill O@**1.6e-2**、max_logits@**1e-5**、lse@**1e-5**;
+  decode O@**1.6e-2**、lse@**1e-5**(输出无 max_logits)。
 - 性能:msprof_detail,30 预热/100 重复(上游 example 口径)。
 - 对标 ops-transformer:[sparse_flash_mla](https://gitcode.com/cann/ops-transformer/tree/master/attention/sparse_flash_mla)
   + [metadata](https://gitcode.com/cann/ops-transformer/tree/master/attention/sparse_flash_mla_metadata)
-  (API 契约差异较大,基准脚本后续按需补充)。
+  (prefill TND 同 BF16 / decode ops 侧反量化计入,见 `test_mla_baseline.py`)。
 
 ### 用例分布(mla)
 
+> Prefill 参考实现为逐行 Python 循环,correctness 表 sq ≤ 1024;sq 上界
+> (4096~64k)归入 `PREFILL_PERF_CASES` 专用性能表(不做 CPU 数值对比)。
+> 两表均内置规格范围校验(Sq/Skv/T、B/T/tokens)。
+
 | 分组 | case |
 |---|---|
-| Prefill 正确性 | `sq16_kv1024_t128`、`sq8_kv4096_t512_sink`、`sq3_kv512_t192`、`sq32_kv4096_t512_sink`(perf)、`sq1_kv64_t64`(最小)、`sq128_kv8192_t512_sink`(大) |
-| Prefill 专项 | 变长 topk_length(零长度行)、全无效索引 |
-| Decode 正确性 | `b1_t64_tok256_p2`、`b2_t128_tok1024_p3_sink_int8`、`b1_t192_tok512_p8_fp8e4m3fn`、`b1_t128_tok512_p2`(perf)、`b1_t64_tok128_p2`(小)、`b4_t256_tok2048_p4_sink`(大) |
-| Decode 专项 | 变长 topk_length(零长度行)、全无效索引 |
-| 性能 | prefill 1 条 + decode 1 条 |
+| Prefill 泛化(correctness) | `sq1_kv2048_t2048`(Sq/Skv/T 下界)、`sq8_kv4096_t2048_sink`、`sq64_kv8192_t4096`、`sq512_kv65536_t4096_sink`、`sq1024_kv8192_t8192`(T 上界)、`sq128_kv1048576_t2048`(Skv 上界 1M)、`sq1024_kv2048_t2048`(perf) |
+| Prefill perf 专用(大 sq) | `sq4096_kv65536_t4096`、`sq16384_kv262144_t8192`、`sq65536_kv1048576_t2048`(全上界) |
+| Prefill 专项(契约回归,规格外) | 变长 topk_length(零长度行)、全无效索引 |
+| Decode 泛化(correctness) | `b1_t2048_tok65536_p64`(B/T 下界)、`b2_t2048_tok131072_p64_sink`、`b4_t4096_tok262144_p64_int8`、`b8_t8192_tok524288_p64_sink`(T/tokens 上界)、`b32_t8192_tok65536_p64`、`b128_t4096_tok65536_p64`(B 上界,perf)、`b1_t8192_tok524288_p64_float8_e4m3fn`、`b2_t2048_tok65536_p8`(P 变体)、`..._ex512_fp8`、`..._ex512_fp4`(extra) |
+| Decode 专项(契约回归,规格外) | 变长 topk_length(零长度行)、全无效索引 |
+| 性能 | prefill 4 条(1 correctness perf + 3 专用)+ decode 3 条 |
 
 ### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA)
 
@@ -394,7 +406,7 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | GQA | `gqa/test_gqa_baseline.py` | ops-transformer `fused_infer_attention_score` 构建的 **FIA V5**(`aclnnFusedInferAttentionScoreV5`) | ✅ 需已安装 FIA vendor,缺失优雅 skip(6 条用例) |
 | KDA | `kda/test_kda_baseline.py` | `cann_ops_transformer.ops.chunk_kda_fwd` | ✅ 可用(11 条用例, 规格网格代表点) |
 | QSA | `qsa/test_qsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(12 条用例, requests 规格点) |
-| MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` | ⚠️ 适配层待完成(tilelang 侧已正常计时) |
+| MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` (AscendC SparseFlashMla) | ✅ 可用(10 条用例: prefill 5 + decode 5, 不支持平台优雅 skip) |
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、H=1、同 seed 同输入、
   `softmax_scale=1/sqrt(D)`、`mask_mode=0` 全量注意力),双侧对齐 tilelang MHA 单头
@@ -413,7 +425,12 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 - QSA 基准:上游 `compare_gbsa.py` 调用方式,GBSA 需 metadata,msprof 10/20;
   基准点全部为 requests 形式 (泛化规格范围):decode 24K/256K/1M、B=32/128 批量、
   prefill 32K/256K/1M/T=32K、混合 C03、混合 prefill、超 1M 总量(12 条)
-- MLA 基准:ops 侧 `sparse_flash_mla` 使用 ori/cmp 双 cache + metadata,适配层需按实际版本调整
+- MLA 基准(用户 prefill/decode 双规格):对标 ops `sparse_flash_mla`(两段 metadata
+  调用)—— **prefill** 走 TND 布局,双侧同一份 BF16 Q/KV/indices 零布局转换
+  (cu_seqlens_q=[0,Sq] / cu_seqlens_cmp_kv=[0,Skv]),5 点覆盖 Sq∈[1,64k] /
+  Skv∈[2048,1M] / T∈[2048,8192] 含全上界;**decode** tilelang 直接消费 FP8 cache,
+  ops 侧计时内含 FP8 反量化 + B>1 的 BSND 复制(用户口径:标杆不支持 FP8 KV),
+  5 点覆盖 B∈[1,128] / T / tokens;msprof_detail 30/100;不可用时优雅 skip
 - 均支持 `*_ROUNDS`(多轮)和 `*_ASSERT_FASTER`(验收断言)
 
 ### GBSA 性能基准(dsa/test_dsa_gbsa_baseline.py)
