@@ -39,6 +39,7 @@
     pytest dsa/test_dsa_gbsa_baseline.py -v -s              # 全部基准点 (单轮快验)
     pytest dsa/test_dsa_gbsa_baseline.py -v -k "t4096"      # 按 shape 过滤
     PERF_ROUNDS=3 pytest dsa/test_dsa_gbsa_baseline.py -v -s      # 全局多轮 (优先于 DSA_GBSA_ROUNDS)
+    PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest ...                 # 全局验收 (优先于 DSA_GBSA_ASSERT_FASTER)
     DSA_GBSA_ROUNDS=3 pytest dsa/test_dsa_gbsa_baseline.py -v -s   # 多轮 (中位数+范围, 交替顺序)
     DSA_GBSA_ASSERT_FASTER=1 DSA_GBSA_ROUNDS=3 pytest ...   # 验收模式: 断言 tilelang 更快
     DSA_GBSA_BASELINE=0 pytest dsa/test_dsa_gbsa_baseline.py -v   # 强制跳过
@@ -299,7 +300,7 @@ def _perf_compare_and_report(tl_fn, gbsa_call, backend, batch_size, seq_len, kv_
     print(f"[perf][compare] {label}: GBSA / TileLang = {ratio:.2f}x ({verdict})")
 
     assert tl_ms > 0 and gbsa_ms > 0, "性能计时结果异常 (<= 0 ms)"
-    if os.environ.get("DSA_GBSA_ASSERT_FASTER", "0") == "1":
+    if (os.environ.get("PERF_ASSERT_FASTER") or os.environ.get("DSA_GBSA_ASSERT_FASTER", "0")) == "1":
         assert ratio > 1.0, (
             f"tilelang DSA 未优于 GBSA 基准: GBSA/TileLang = {ratio:.2f}x (<= 1.0), "
             f"shape: B={batch_size}, sq={seq_len}, T={kv_len}"

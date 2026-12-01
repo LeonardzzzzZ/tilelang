@@ -30,12 +30,14 @@
     pytest gqa/test_gqa_baseline.py -v -s                      # 全部基准点
     pytest gqa/test_gqa_baseline.py -v -k "s1-8192"            # 按 shape 过滤
     PERF_ROUNDS=3 pytest gqa/test_gqa_baseline.py -v -s        # 全局多轮 (优先于 GQA_FIA_ROUNDS)
+    PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest ...              # 全局验收 (优先于 GQA_FIA_ASSERT_FASTER)
     GQA_FIA_ROUNDS=3 pytest gqa/test_gqa_baseline.py -v -s     # 多轮 (中位数+范围)
     GQA_FIA_ASSERT_FASTER=1 GQA_FIA_ROUNDS=3 pytest ...        # 验收模式: 断言 tilelang 更快
     GQA_FIA_BASELINE=0 pytest gqa/test_gqa_baseline.py -v      # 强制跳过
 
 环境变量
     PERF_ROUNDS           全局测量轮数, 优先于 GQA_FIA_ROUNDS
+    PERF_ASSERT_FASTER    全局验收断言, 优先于 GQA_FIA_ASSERT_FASTER
     GQA_FIA_BASELINE      "0" 时跳过全部基准用例, 默认开启
     GQA_FIA_ROUNDS        测量轮数, 默认 1 (子进程 worker 内执行, A/B 交替)
     GQA_FIA_ASSERT_FASTER "1" 时断言 ratio > 1 (tilelang 必须优于 FIA), 用于验收
@@ -140,7 +142,7 @@ def test_gqa_perf_vs_fia(cfg):
             f"GQA vs FIA 对标失败 (exit={proc.returncode}):\n{tail}"
         )
 
-    if os.environ.get("GQA_FIA_ASSERT_FASTER", "0") == "1":
+    if (os.environ.get("PERF_ASSERT_FASTER") or os.environ.get("GQA_FIA_ASSERT_FASTER", "0")) == "1":
         compare_lines = [l for l in stdout.splitlines() if l.startswith("[perf][compare]")]
         assert compare_lines, f"worker 未输出 [perf][compare] 行:\n{stdout}"
         line = compare_lines[-1]

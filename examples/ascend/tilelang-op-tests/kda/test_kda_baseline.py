@@ -14,6 +14,7 @@
 用法:
     pytest kda/test_kda_baseline.py -v -s
     PERF_ROUNDS=3 pytest kda/test_kda_baseline.py -v -s   # 全局多轮 (优先于 KDA_GBSA_ROUNDS)
+    PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest kda/test_kda_baseline.py -v -s   # 全局验收
     KDA_GBSA_ROUNDS=3 KDA_GBSA_ASSERT_FASTER=1 pytest kda/test_kda_baseline.py -v -s
 """
 
@@ -175,5 +176,5 @@ def test_kda_perf_vs_ascendc(cfg, npu_device):
     print(f"[perf][compare] {_case_id(cfg)}: ascendc / tilelang = {ratio:.2f}x ({verdict})")
 
     assert tl > 0 and ac > 0
-    if os.environ.get("KDA_GBSA_ASSERT_FASTER", "0") == "1":
+    if (os.environ.get("PERF_ASSERT_FASTER") or os.environ.get("KDA_GBSA_ASSERT_FASTER", "0")) == "1":
         assert ratio > 1.0, f"tilelang KDA 未优于 ascendc: ratio={ratio:.2f}x"

@@ -23,6 +23,7 @@
 用法:
     pytest mha/test_mha_baseline.py -v -s
     PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s   # 全局多轮 (优先于 MHA_FA_ROUNDS)
+    PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s   # 全局验收
     MHA_FA_ROUNDS=3 MHA_FA_ASSERT_FASTER=1 pytest mha/test_mha_baseline.py -v -s
     MHA_FA_BASELINE=0 强制跳过 (flash_attn 不支持或不想跑时)
 """
@@ -217,5 +218,5 @@ def test_mha_perf_vs_flashattn(cfg, npu_device):
     print(f"[perf][compare]    {tag}: flash_attn / tilelang = {ratio:.2f}x ({verdict})")
 
     assert tl > 0 and fa > 0
-    if os.environ.get("MHA_FA_ASSERT_FASTER", "0") == "1":
+    if (os.environ.get("PERF_ASSERT_FASTER") or os.environ.get("MHA_FA_ASSERT_FASTER", "0")) == "1":
         assert ratio > 1.0, f"tilelang MHA 未优于 flash_attn: ratio={ratio:.2f}x"

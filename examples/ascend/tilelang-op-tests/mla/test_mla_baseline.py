@@ -32,6 +32,7 @@
 用法:
     pytest mla/test_mla_baseline.py -v -s
     PERF_ROUNDS=3 pytest mla/test_mla_baseline.py -v -s   # 全局多轮 (优先于 MLA_GBSA_ROUNDS)
+    PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mla/test_mla_baseline.py -v -s   # 全局验收
     MLA_GBSA_ROUNDS=3 MLA_GBSA_ASSERT_FASTER=1 pytest mla/test_mla_baseline.py -v -s
     MLA_GBSA_BASELINE=0 强制跳过
 """
@@ -284,7 +285,7 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
     _compare_report(tl, ops, tag)
 
     assert tl > 0 and ops > 0
-    if os.environ.get("MLA_GBSA_ASSERT_FASTER", "0") == "1":
+    if (os.environ.get("PERF_ASSERT_FASTER") or os.environ.get("MLA_GBSA_ASSERT_FASTER", "0")) == "1":
         assert ratio > 1.0, f"tilelang MLA prefill 未优于 ops: ratio={ratio:.2f}x"
 
 
@@ -436,5 +437,5 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
     _compare_report(tl, ops, tag, extra=" (含反量化)")
 
     assert tl > 0 and ops > 0
-    if os.environ.get("MLA_GBSA_ASSERT_FASTER", "0") == "1":
+    if (os.environ.get("PERF_ASSERT_FASTER") or os.environ.get("MLA_GBSA_ASSERT_FASTER", "0")) == "1":
         assert ratio > 1.0, f"tilelang MLA decode 未优于 ops (含反量化): ratio={ratio:.2f}x"

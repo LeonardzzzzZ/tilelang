@@ -28,6 +28,7 @@
 用法
     pytest qsa/test_qsa_baseline.py -v -s                    # 全部基准点
     PERF_ROUNDS=3 pytest qsa/test_qsa_baseline.py -v -s      # 全局多轮 (优先于 QSA_GBSA_ROUNDS)
+    PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest ...            # 全局验收 (优先于 QSA_GBSA_ASSERT_FASTER)
     QSA_GBSA_ROUNDS=3 pytest qsa/test_qsa_baseline.py -v -s  # 多轮交替
     QSA_GBSA_ASSERT_FASTER=1 QSA_GBSA_ROUNDS=3 pytest ...    # 验收模式
     QSA_GBSA_BASELINE=0 pytest qsa/test_qsa_baseline.py -v   # 强制跳过
@@ -296,7 +297,7 @@ def test_qsa_perf_vs_gbsa(label, requests, npu_device):
     print(f"[perf][compare] {label_id}: GBSA / TileLang = {ratio:.2f}x ({verdict})")
 
     assert tl_med > 0 and gbsa_med > 0, "性能计时结果异常 (<= 0 ms)"
-    if os.environ.get("QSA_GBSA_ASSERT_FASTER", "0") == "1":
+    if (os.environ.get("PERF_ASSERT_FASTER") or os.environ.get("QSA_GBSA_ASSERT_FASTER", "0")) == "1":
         assert ratio > 1.0, (
             f"tilelang QSA 未优于 GBSA 基准: GBSA/TileLang = {ratio:.2f}x (<= 1.0), "
             f"B={len(requests)}, T={total}, S_kv={s_kv}"
