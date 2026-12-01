@@ -22,6 +22,7 @@
 
 用法:
     pytest mha/test_mha_baseline.py -v -s
+    PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s   # 全局多轮 (优先于 MHA_FA_ROUNDS)
     MHA_FA_ROUNDS=3 MHA_FA_ASSERT_FASTER=1 pytest mha/test_mha_baseline.py -v -s
     MHA_FA_BASELINE=0 强制跳过 (flash_attn 不支持或不想跑时)
 """
@@ -192,7 +193,7 @@ def test_mha_perf_vs_flashattn(cfg, npu_device):
     except Exception as exc:
         pytest.skip(f"flash_attn 运行失败 (平台不支持?): {exc}")
 
-    rounds = max(1, int(os.environ.get("MHA_FA_ROUNDS", "1")))
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or os.environ.get("MHA_FA_ROUNDS") or "1"))
     tl_times, fa_times = [], []
     for r in range(rounds):
         if r % 2 == 0:

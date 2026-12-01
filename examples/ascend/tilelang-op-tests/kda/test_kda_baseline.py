@@ -13,6 +13,7 @@
 
 用法:
     pytest kda/test_kda_baseline.py -v -s
+    PERF_ROUNDS=3 pytest kda/test_kda_baseline.py -v -s   # 全局多轮 (优先于 KDA_GBSA_ROUNDS)
     KDA_GBSA_ROUNDS=3 KDA_GBSA_ASSERT_FASTER=1 pytest kda/test_kda_baseline.py -v -s
 """
 
@@ -150,7 +151,7 @@ def test_kda_perf_vs_ascendc(cfg, npu_device):
     ascendc_fn()
     torch.npu.synchronize()
 
-    rounds = max(1, int(os.environ.get("KDA_GBSA_ROUNDS", "1")))
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or os.environ.get("KDA_GBSA_ROUNDS") or "1"))
     tl_times, ac_times = [], []
     for r in range(rounds):
         if r % 2 == 0:

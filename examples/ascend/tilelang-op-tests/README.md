@@ -431,7 +431,9 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
   Skv∈[2048,1M] / T∈[2048,8192] 含全上界;**decode** tilelang 直接消费 FP8 cache,
   ops 侧计时内含 FP8 反量化 + B>1 的 BSND 复制(用户口径:标杆不支持 FP8 KV),
   5 点覆盖 B∈[1,128] / T / tokens;msprof_detail 30/100;不可用时优雅 skip
-- 均支持 `*_ROUNDS`(多轮)和 `*_ASSERT_FASTER`(验收断言)
+- 均支持 `*_ROUNDS`(多轮)和 `*_ASSERT_FASTER`(验收断言);**全局变量 `PERF_ROUNDS`
+  优先于各算子局部 `*_ROUNDS`**(如 `PERF_ROUNDS=3 pytest ...` 一次设置全部基准多轮),
+  各算子局部变量仍可单独覆盖
 
 ### GBSA 性能基准(dsa/test_dsa_gbsa_baseline.py)
 

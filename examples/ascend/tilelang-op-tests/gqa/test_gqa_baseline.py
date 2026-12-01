@@ -29,11 +29,13 @@
 用法
     pytest gqa/test_gqa_baseline.py -v -s                      # 全部基准点
     pytest gqa/test_gqa_baseline.py -v -k "s1-8192"            # 按 shape 过滤
+    PERF_ROUNDS=3 pytest gqa/test_gqa_baseline.py -v -s        # 全局多轮 (优先于 GQA_FIA_ROUNDS)
     GQA_FIA_ROUNDS=3 pytest gqa/test_gqa_baseline.py -v -s     # 多轮 (中位数+范围)
     GQA_FIA_ASSERT_FASTER=1 GQA_FIA_ROUNDS=3 pytest ...        # 验收模式: 断言 tilelang 更快
     GQA_FIA_BASELINE=0 pytest gqa/test_gqa_baseline.py -v      # 强制跳过
 
 环境变量
+    PERF_ROUNDS           全局测量轮数, 优先于 GQA_FIA_ROUNDS
     GQA_FIA_BASELINE      "0" 时跳过全部基准用例, 默认开启
     GQA_FIA_ROUNDS        测量轮数, 默认 1 (子进程 worker 内执行, A/B 交替)
     GQA_FIA_ASSERT_FASTER "1" 时断言 ratio > 1 (tilelang 必须优于 FIA), 用于验收
@@ -123,7 +125,7 @@ def test_gqa_perf_vs_fia(cfg):
         sys.executable, WORKER,
         "--s1", str(cfg["S1"]), "--g", str(cfg["G"]), "--s2", str(cfg["S2"]),
         "--num-blocks", str(cfg["num_blocks"]) if cfg.get("num_blocks") else "0",
-        "--rounds", os.environ.get("GQA_FIA_ROUNDS", "1"),
+        "--rounds", os.environ.get("PERF_ROUNDS") or os.environ.get("GQA_FIA_ROUNDS") or "1",
         "--case-id", tag,
     ]
     env = dict(os.environ, OPST_VENDOR_ROOT=vendor)

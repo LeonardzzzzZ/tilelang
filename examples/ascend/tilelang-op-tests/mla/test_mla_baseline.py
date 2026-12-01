@@ -31,6 +31,7 @@
 
 用法:
     pytest mla/test_mla_baseline.py -v -s
+    PERF_ROUNDS=3 pytest mla/test_mla_baseline.py -v -s   # 全局多轮 (优先于 MLA_GBSA_ROUNDS)
     MLA_GBSA_ROUNDS=3 MLA_GBSA_ASSERT_FASTER=1 pytest mla/test_mla_baseline.py -v -s
     MLA_GBSA_BASELINE=0 强制跳过
 """
@@ -131,7 +132,7 @@ def _compare_report(tl_ms, ops_ms, tag, extra=""):
 
 def _run_rounds(tl_fn, ops_fn, tag):
     """多轮 A/B 交替计时 (中位数), 返回 (tl_ms, ops_ms, ratio)."""
-    rounds = max(1, int(os.environ.get("MLA_GBSA_ROUNDS", "1")))
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or os.environ.get("MLA_GBSA_ROUNDS") or "1"))
     tl_times, ops_times = [], []
     for r in range(rounds):
         if r % 2 == 0:

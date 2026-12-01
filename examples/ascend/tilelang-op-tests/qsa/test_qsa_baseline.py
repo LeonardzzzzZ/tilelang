@@ -27,6 +27,7 @@
 
 用法
     pytest qsa/test_qsa_baseline.py -v -s                    # 全部基准点
+    PERF_ROUNDS=3 pytest qsa/test_qsa_baseline.py -v -s      # 全局多轮 (优先于 QSA_GBSA_ROUNDS)
     QSA_GBSA_ROUNDS=3 pytest qsa/test_qsa_baseline.py -v -s  # 多轮交替
     QSA_GBSA_ASSERT_FASTER=1 QSA_GBSA_ROUNDS=3 pytest ...    # 验收模式
     QSA_GBSA_BASELINE=0 pytest qsa/test_qsa_baseline.py -v   # 强制跳过
@@ -260,7 +261,7 @@ def test_qsa_perf_vs_gbsa(label, requests, npu_device):
     )
 
     # 性能对比 (多轮 A/B 交替, 中位数)
-    rounds = max(1, int(os.environ.get("QSA_GBSA_ROUNDS", 1)))
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or os.environ.get("QSA_GBSA_ROUNDS") or "1"))
     tl_times, gbsa_times = [], []
     for r in range(rounds):
         if r % 2 == 0:
