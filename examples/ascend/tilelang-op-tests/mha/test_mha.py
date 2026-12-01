@@ -664,6 +664,9 @@ MHA_CASES = [
     dict(dynamic=True, shapes=[(65535, 65536)]),
     # -- 动态: 上界 64k×64k (大 shape, perf) --
     dict(dynamic=True, shapes=[(32768, 32768), (65536, 65536)], perf=True),
+    # -- 动态: 中档方形 (fork 动态大 shape; 动态编译路径在 4096/7168 的
+    #    correctness/perf 对照, 与静态 q4096/q7168_nb28 量化动态 vs 静态差异) --
+    dict(dynamic=True, shapes=[(4096, 4096), (7168, 7168)], perf=True),
 ]
 
 

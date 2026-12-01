@@ -244,7 +244,7 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | 静态·基准/28 核 | `mha_static_q4096-k4096`(fork 基准,M tiles=32,perf)、`mha_static_q3584-k3584`(M tiles=28)、`mha_static_q7168-k7168_nb28`(M tiles=56,perf) |
 | 动态·非对齐 sq | `mha_dyn_q4096-k128_q4097-k128_q4097-k256`(fork 动态用例)、`mha_dyn_q4097-k4096_q8192-k16384_q16384-k8192`(非对齐+双向非方阵) |
 | 动态·T 上界/sq 上界 | `mha_dyn_q4096-k65536`(T=64k 长上下文,sq<T)、`mha_dyn_q65535-k65536`(sq 上界非对齐) |
-| 动态·上界 perf | `mha_dyn_q32768-k32768_q65536-k65536`(64k×64k,perf) |
+| 动态·上界 perf | `mha_dyn_q32768-k32768_q65536-k65536`(64k×64k,perf)、`mha_dyn_q4096-k4096_q7168-k7168`(fork 动态大 shape,perf;动态编译中档对照) |
 
 #### MHA 性能对标(op-transformer flash_attn)
 

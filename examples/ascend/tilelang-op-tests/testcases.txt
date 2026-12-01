@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-11-30 21:46:13
-# 用例总数: 264
+# 生成时间: 2026-12-01 15:52:21
+# 用例总数: 266
 #   dsa/test_dsa.py: 21
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
@@ -8,7 +8,7 @@
 #   gqa/test_gqa_baseline.py: 7
 #   kda/test_kda.py: 30
 #   kda/test_kda_baseline.py: 11
-#   mha/test_mha.py: 15
+#   mha/test_mha.py: 17
 #   mha/test_mha_baseline.py: 8
 #   mhc/test_mhc.py: 60
 #   mixed_triton_tilelang/test_mixed_deployment.py: 7
@@ -130,9 +130,11 @@ mha/test_mha.py::test_mha_correctness[mha_dyn_q4097-k4096_q8192-k16384_q16384-k8
 mha/test_mha.py::test_mha_correctness[mha_dyn_q4096-k65536]
 mha/test_mha.py::test_mha_correctness[mha_dyn_q65535-k65536]
 mha/test_mha.py::test_mha_correctness[mha_dyn_q32768-k32768_q65536-k65536]
+mha/test_mha.py::test_mha_correctness[mha_dyn_q4096-k4096_q7168-k7168]
 mha/test_mha.py::test_mha_perf[mha_static_q4096-k4096]
 mha/test_mha.py::test_mha_perf[mha_static_q7168-k7168_nb28]
 mha/test_mha.py::test_mha_perf[mha_dyn_q32768-k32768_q65536-k65536]
+mha/test_mha.py::test_mha_perf[mha_dyn_q4096-k4096_q7168-k7168]
 mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_sta_q128-k128]
 mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_sta_q1024-k1024]
 mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_sta_q4096-k4096]
