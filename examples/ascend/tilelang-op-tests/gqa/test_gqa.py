@@ -686,12 +686,12 @@ GQA_CASES = [
     dict(S1=128, G=2, S2=256),
     dict(S1=256, G=2, S2=512),
     # -- 中 shape --
-    dict(S1=1024, G=8, S2=1024),
+    dict(S1=1024, G=8, S2=1024, perf=True),          # FIA 基准镜像 (自动核数)
     dict(S1=512, G=4, S2=1024),                      # 非方阵: q_len(2048) != kv_len(1024)
     # -- num_blocks=28 专项 (匹配 28 cube 核心, 每核一个 block, 性能最优配置):
     #    要求 M tiles % 28 == 0, 即 q_len = S1*G 必须被 3584 整除 --
     dict(S1=128, G=28, S2=1024, num_blocks=28),               # 最小 28 核 case: 1 M tile/block
-    dict(S1=896, G=32, S2=2048, num_blocks=28),               # 中等: 8 M tiles/block
+    dict(S1=896, G=32, S2=2048, num_blocks=28, perf=True),       # 中等: 8 M tiles/block (FIA 基准镜像)
     dict(S1=8192, G=28, S2=8192, num_blocks=28, perf=True),   # 大: 64 M tiles/block, 28 核满载基准
     dict(S1=7168, G=32, S2=8192, num_blocks=28, perf=True),   # 大: G=32 语义 shape, q_len 同为 229376 (M tiles=1792)
     dict(S1=7168, G=32, S2=7168, num_blocks=28, perf=True),   # 大: 方形 shape (S1=S2=7168, 56 个 KV block)

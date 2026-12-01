@@ -647,17 +647,17 @@ KV_MAX = 65536      # 规格 T 上界 (64k)
 
 MHA_CASES = [
     # -- 静态: 冒烟/小 shape (sq=T=128 规格下界) --
-    dict(shapes=[(128, 128)]),     # M tiles=1
-    dict(shapes=[(256, 256)]),     # M tiles=2
-    dict(shapes=[(1024, 1024)]),   # M tiles=8
+    dict(shapes=[(128, 128)], perf=True),     # M tiles=1 (flash_attn 基准镜像)
+    dict(shapes=[(256, 256)]),                # M tiles=2
+    dict(shapes=[(1024, 1024)], perf=True),   # M tiles=8 (flash_attn 基准镜像)
     # -- 静态: fork 原始基准 shape / 28 核适配 --
     dict(shapes=[(4096, 4096)], perf=True),          # M tiles=32
     dict(shapes=[(3584, 3584)]),                      # M tiles=28, 默认调度天然 28 核
     dict(shapes=[(7168, 7168)], num_blocks=28, perf=True),  # M tiles=56, 每 block 2 tiles
     # -- 动态: fork test_mha 的 dynamic 用例 (q_len 含非对齐 4097, kv 须对齐) --
     dict(dynamic=True, shapes=[(4096, 128), (4097, 128), (4097, 256)]),
-    # -- 动态: 非对齐 sq + 双向非方阵 (sq<T 与 sq>T) --
-    dict(dynamic=True, shapes=[(4097, 4096), (8192, 16384), (16384, 8192)]),
+    # -- 动态: 非对齐 sq + 双向非方阵 (sq<T 与 sq>T; flash_attn 基准镜像) --
+    dict(dynamic=True, shapes=[(4097, 4096), (8192, 16384), (16384, 8192)], perf=True),
     # -- 动态: T 上界 64k (sq<T 长上下文) --
     dict(dynamic=True, shapes=[(4096, 65536)]),
     # -- 动态: sq 上界非对齐 65535 (T=64k) --

@@ -435,6 +435,10 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
   优先于各算子局部 `*_ROUNDS`,`PERF_ASSERT_FASTER` 优先于局部 `*_ASSERT_FASTER`**
   (如 `PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest ...` 一次设置全部基准的验收+多轮),
   各算子局部变量仍可单独覆盖
+- **主测试 perf 已覆盖全部基准对齐点**(各算子 `*_BASELINE_CASES` 的每个 shape 在
+  主测试 perf 表中都有 `perf=True` 镜像,标注"基准镜像"):baseline 因依赖缺失
+  skip 时,主测试 perf 仍能给出这些 shape 的 tilelang 单侧耗时;汇总表中同一
+  shape 的 tilelang 耗时列与 ratio 列可直接对齐
 
 ### GBSA 性能基准(dsa/test_dsa_gbsa_baseline.py)
 

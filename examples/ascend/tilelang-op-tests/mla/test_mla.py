@@ -120,12 +120,12 @@ DC_TOKENS_MAX = 1024 * 1024
 # sq 上界 (4096~64k) 归入 PREFILL_PERF_CASES 专用性能表 (不做 CPU 数值对比)。
 PREFILL_CASES = [
     # -- Sq 下界 1 + Skv/T 下界 2048 --
-    dict(seq_len=1, kv_len=2048, index_width=2048, sink=False),
+    dict(seq_len=1, kv_len=2048, index_width=2048, sink=False, perf=True),
     dict(seq_len=8, kv_len=4096, index_width=2048, sink=True),
     # -- 规格网格代表点 --
     dict(seq_len=64, kv_len=8192, index_width=4096, sink=False),
     dict(seq_len=512, kv_len=65536, index_width=4096, sink=True),
-    dict(seq_len=1024, kv_len=8192, index_width=8192, sink=False),   # T 上界
+    dict(seq_len=1024, kv_len=8192, index_width=8192, sink=False, perf=True),   # T 上界 (sparse_flash_mla 基准镜像)
     # -- Skv 上界 1M --
     dict(seq_len=128, kv_len=1048576, index_width=2048, sink=False),
     # -- 性能 (correctness 可承受的 sq) --
@@ -147,11 +147,13 @@ DECODE_CASES = [
     dict(batch=1, index_width=2048, tokens=65536, page_size=64, sink=False),
     dict(batch=2, index_width=2048, tokens=131072, page_size=64, sink=True),
     # -- 规格网格代表点 (B × T × tokens) --
-    dict(batch=4, index_width=4096, tokens=262144, page_size=64, sink=False, cache_dtype="int8"),
+    dict(batch=4, index_width=4096, tokens=262144, page_size=64, sink=False, cache_dtype="int8", perf=True),
     dict(batch=8, index_width=8192, tokens=524288, page_size=64, sink=True),
-    dict(batch=32, index_width=8192, tokens=65536, page_size=64, sink=False),
+    dict(batch=8, index_width=2048, tokens=131072, page_size=64, sink=False, perf=True),   # sparse_flash_mla 基准镜像
+    dict(batch=32, index_width=8192, tokens=65536, page_size=64, sink=False, perf=True),
     # -- B 上界 --
     dict(batch=128, index_width=4096, tokens=65536, page_size=64, sink=False, perf=True),
+    dict(batch=128, index_width=2048, tokens=16384, page_size=64, sink=False, perf=True),  # sparse_flash_mla 基准镜像
     # -- T / tokens 上界 (B=1) + dtype 变体 --
     dict(batch=1, index_width=8192, tokens=524288, page_size=64, sink=False, cache_dtype="float8_e4m3fn"),
     # -- P 布局变体 (P>1 由缓存布局决定) --

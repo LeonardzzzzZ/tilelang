@@ -285,29 +285,30 @@ def _cu_seqlens(num_seqs, seq_len, device):
 KDA_CASES = [
     # -- T 上下边界 (规格范围 [2^7, 2^16]) --
     dict(total=128, num_seqs=16, heads=12, varlen=True),   # T=2^7 下界, seq=8(非 64 对齐→varlen)
-    dict(total=65536, num_seqs=128, heads=96),             # T=2^16 上界, seq=512
+    dict(total=65536, num_seqs=128, heads=96, perf=True),  # T=2^16 上界 (chunk_kda 基准镜像)
     # -- H × N 网格: 每个 H ∈ {96,48,24,12} 与每个 N ∈ {16,32,64,128} 至少出现一次 --
     dict(total=1024, num_seqs=16, heads=96),         # H=96, N=16, seq=64
-    dict(total=2048, num_seqs=16, heads=48),         # H=48, N=16, seq=128
-    dict(total=4096, num_seqs=16, heads=24),         # H=24, N=16, seq=256
+    dict(total=2048, num_seqs=16, heads=48, perf=True),   # chunk_kda 基准镜像
+    dict(total=4096, num_seqs=16, heads=24, perf=True),   # chunk_kda 基准镜像
     dict(total=8192, num_seqs=16, heads=12),         # H=12, N=16, seq=512
     dict(total=2048, num_seqs=32, heads=96),         # H=96, N=32, seq=64
-    dict(total=4096, num_seqs=32, heads=48),         # H=48, N=32, seq=128
-    dict(total=8192, num_seqs=32, heads=24),         # H=24, N=32, seq=256
+    dict(total=4096, num_seqs=32, heads=48, perf=True),   # chunk_kda 基准镜像
+    dict(total=8192, num_seqs=32, heads=24, perf=True),   # chunk_kda 基准镜像
     dict(total=16384, num_seqs=32, heads=12),        # H=12, N=32, seq=512
-    dict(total=4096, num_seqs=64, heads=96),         # H=96, N=64, seq=64
+    dict(total=4096, num_seqs=64, heads=96, perf=True),   # chunk_kda 基准镜像
     dict(total=8192, num_seqs=64, heads=48),         # H=48, N=64, seq=128
-    dict(total=16384, num_seqs=64, heads=24),        # H=24, N=64, seq=256
+    dict(total=16384, num_seqs=64, heads=24, perf=True),  # chunk_kda 基准镜像
     dict(total=32768, num_seqs=64, heads=12),        # H=12, N=64, seq=512
-    dict(total=8192, num_seqs=128, heads=96),        # H=96, N=128, seq=64
-    dict(total=16384, num_seqs=128, heads=48),       # H=48, N=128, seq=128
-    dict(total=32768, num_seqs=128, heads=24),       # H=24, N=128, seq=256
+    dict(total=8192, num_seqs=128, heads=96, perf=True),  # chunk_kda 基准镜像
+    dict(total=16384, num_seqs=128, heads=48, perf=True), # chunk_kda 基准镜像
+    dict(total=32768, num_seqs=128, heads=24, perf=True), # chunk_kda 基准镜像
     dict(total=65536, num_seqs=128, heads=12),       # H=12, N=128, seq=512
     # -- varlen 样本 (非 64 对齐 → varlen 路径, 覆盖大/中/小) --
     dict(total=6144, num_seqs=16, heads=24, varlen=True),
-    dict(total=12288, num_seqs=32, heads=48, varlen=True),
+    dict(total=12288, num_seqs=32, heads=48, varlen=True, perf=True),  # chunk_kda 基准镜像
     dict(total=16384, num_seqs=128, heads=96, varlen=True),
     # -- 性能 (大 shape, 上游 bench 口径) --
+    dict(total=1024, num_seqs=16, heads=12, perf=True),   # T 下界 (chunk_kda 基准镜像)
     dict(total=16384, num_seqs=64, heads=96, perf=True),
     dict(total=32768, num_seqs=64, heads=48, perf=True),
     dict(total=65536, num_seqs=128, heads=48, perf=True),

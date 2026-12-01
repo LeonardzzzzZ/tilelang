@@ -717,7 +717,7 @@ DSA_CASES = [
     dict(batch_size=1, seq_len=32, kv_len=1024, num_blocks=8),
     dict(batch_size=1, seq_len=16, kv_len=2048, num_blocks=8, perf=True),
     # -- batch 维 + query 数多于核数 --
-    dict(batch_size=2, seq_len=32, kv_len=512, num_blocks=16),
+    dict(batch_size=2, seq_len=32, kv_len=512, num_blocks=16, perf=True),
     # -- 全 mask: 输出应为 0 而非 NaN --
     dict(batch_size=1, seq_len=32, kv_len=512, num_blocks=8, mask_mode="all_drop"),
     # -- 尾部残块 (Ksel=160 非 128 倍数) --
@@ -728,7 +728,7 @@ DSA_CASES = [
     dict(batch_size=1, seq_len=4, kv_len=2049, num_blocks=4),
     # -- 自定义 head 分组 (num_blocks 自动 = min(核数, 任务数)) --
     dict(batch_size=1, seq_len=16, kv_len=2048, heads_per_task=32),
-    dict(batch_size=1, seq_len=17, kv_len=2049, heads_per_task=2),
+    dict(batch_size=1, seq_len=17, kv_len=2049, heads_per_task=2, perf=True),
     dict(batch_size=1, seq_len=1, kv_len=257, heads_per_task=64),
     # -- 任务数不整除核数 (28 核留部分轮次) --
     dict(batch_size=1, seq_len=3, kv_len=257, num_blocks=28),

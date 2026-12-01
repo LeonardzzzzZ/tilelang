@@ -287,22 +287,22 @@ KERNEL_CONTRACT_CASES = [
 
 QSA_CASES = [
     # 单请求 decode: s_b 下界 / 中档 / 上界 (1M)
-    dict(requests=[(1, 24576)]),                   # decode, s_b=24K (规格下界)
-    dict(requests=[(1, 262144)]),                  # decode, s_b=256K
+    dict(requests=[(1, 24576)], perf=True),        # decode, s_b=24K (规格下界, perf)
+    dict(requests=[(1, 262144)], perf=True),       # decode, s_b=256K (perf)
     dict(requests=[(1, 1048576)], perf=True),    # decode, s_b=1M (规格上界, perf)
     # 单请求 prefill (q_b <= s_b)
-    dict(requests=[(4096, 32768)]),                # prefill 小, S_kv=32K
-    dict(requests=[(4096, 262144)]),               # prefill 256K KV
+    dict(requests=[(4096, 32768)], perf=True),     # prefill 小, S_kv=32K (perf)
+    dict(requests=[(4096, 262144)], perf=True),    # prefill 256K KV (perf)
     dict(requests=[(4096, 1048576)], perf=True),  # prefill 1M KV (perf)
     dict(requests=[(32768, 32768)], perf=True),   # T=32K 上限, q_b=s_b (perf)
     # 等长批量 (decode / prefill)
-    dict(requests=[(1, 24577)] * 32),              # decode 批量 B=32, 等长
+    dict(requests=[(1, 24577)] * 32, perf=True),   # decode 批量 B=32, 等长 (perf)
     dict(requests=[(1, 24576)] * 128, perf=True), # B=128 上限, S_kv≈3.15M (perf)
     dict(requests=[(4096, 65536)] * 4),            # prefill 等长批量 B=4
     # 不等长混合打包 (非 4 对齐起点)
     dict(requests=[(1, 24577), (14, 32770), (15, 65539)], perf=True),  # 上游 C03 (perf)
-    dict(requests=[(4096, 32768), (2048, 65536), (1024, 131072)]),  # 混合 prefill
-    dict(requests=[(1, 1048576), (2, 1048576), (3, 1048576)]),  # 多请求超 1M 总量
+    dict(requests=[(4096, 32768), (2048, 65536), (1024, 131072)], perf=True),  # 混合 prefill (perf)
+    dict(requests=[(1, 1048576), (2, 1048576), (3, 1048576)], perf=True),  # 多请求超 1M 总量 (perf)
 ]
 
 
