@@ -251,18 +251,18 @@ def _sample_rows(seq_len, limit=64, samples=16):
     return torch.linspace(0, seq_len - 1, samples).long().unique().tolist()
 
 
-def _bench_ms(fn, backend, warmup, repeat):
-    """单次 do_bench 计时, 返回毫秒 (兼容 msprof 统计对象与 float 两种返回)."""
+def _bench_us(fn, backend, warmup, repeat):
+    """单次 do_bench 计时, 返回微秒 (兼容 msprof 统计对象与 float 两种返回)."""
     from tilelang.profiler import do_bench
 
     prof = do_bench(fn, backend=backend, _n_warmup=warmup, _n_repeat=repeat)
-    return (prof.dur_ns / 1e6) if hasattr(prof, "dur_ns") else float(prof)
+    return (prof.dur_ns / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
 
 
 def _perf_compare_and_report(tl_fn, gbsa_call, backend, batch_size, seq_len, kv_len, ksel, label=""):
-    """多轮 A/B 交替测量 tilelang 与 GBSA 并输出对比结论; 返回 (tl_ms, gbsa_ms, ratio)。
+    """多轮 A/B 交替测量 tilelang 与 GBSA 并输出对比结论; 返回 (tl_us, gbsa_us, ratio)。
 
-    统一性能口径: tilelang 耗时以 "X.XXX ms" (3 位小数) 输出。
+    统一性能口径: tilelang 耗时以 "X.XXX us" (3 位小数) 输出。
     环境变量: DSA_GBSA_ROUNDS (轮数, 默认 1; >1 时交替测量顺序并输出中位数+范围),
     DSA_GBSA_ASSERT_FASTER (=1 时断言 ratio > 1, tilelang 必须更快)。
     供 TND / BNSD 两个基准脚本共用。
@@ -272,34 +272,34 @@ def _perf_compare_and_report(tl_fn, gbsa_call, backend, batch_size, seq_len, kv_
     for r in range(rounds):
         # 交替先后顺序, 消除测量顺序带来的系统性偏差 (fork 基准口径: A/B 交替)
         if r % 2 == 0:
-            tl_ms_r = _bench_ms(tl_fn, backend, TL_WARMUP, TL_REPEAT)
-            gbsa_ms_r = _bench_ms(gbsa_call, backend, GBSA_WARMUP, GBSA_REPEAT)
+            tl_us_r = _bench_us(tl_fn, backend, TL_WARMUP, TL_REPEAT)
+            gbsa_us_r = _bench_us(gbsa_call, backend, GBSA_WARMUP, GBSA_REPEAT)
         else:
-            gbsa_ms_r = _bench_ms(gbsa_call, backend, GBSA_WARMUP, GBSA_REPEAT)
-            tl_ms_r = _bench_ms(tl_fn, backend, TL_WARMUP, TL_REPEAT)
-        tl_times.append(tl_ms_r)
-        gbsa_times.append(gbsa_ms_r)
+            gbsa_us_r = _bench_us(gbsa_call, backend, GBSA_WARMUP, GBSA_REPEAT)
+            tl_us_r = _bench_us(tl_fn, backend, TL_WARMUP, TL_REPEAT)
+        tl_times.append(tl_us_r)
+        gbsa_times.append(gbsa_us_r)
         if rounds > 1:
             print(
-                f"[perf] round {r + 1}/{rounds}: tilelang {tl_ms_r:.3f} ms | "
-                f"GBSA {gbsa_ms_r:.3f} ms | ratio {gbsa_ms_r / tl_ms_r:.2f}x"
+                f"[perf] round {r + 1}/{rounds}: tilelang {tl_us_r:.3f} us | "
+                f"GBSA {gbsa_us_r:.3f} us | ratio {gbsa_us_r / tl_us_r:.2f}x"
             )
 
-    tl_ms = statistics.median(tl_times)
-    gbsa_ms = statistics.median(gbsa_times)
+    tl_us = statistics.median(tl_times)
+    gbsa_us = statistics.median(gbsa_times)
     flops = 4.0 * batch_size * seq_len * NUM_HEADS * HEAD_DIM * ksel
-    ratio = gbsa_ms / tl_ms if tl_ms > 0 else float("inf")
-    tl_rng = f" (range {min(tl_times):.3f}~{max(tl_times):.3f})" if rounds > 1 else ""
-    gbsa_rng = f" (range {min(gbsa_times):.3f}~{max(gbsa_times):.3f})" if rounds > 1 else ""
+    ratio = gbsa_us / tl_us if tl_us > 0 else float("inf")
+    tl_rng = f" (range {min(tl_times):.3f}~{max(tl_times):.3f} us)" if rounds > 1 else ""
+    gbsa_rng = f" (range {min(gbsa_times):.3f}~{max(gbsa_times):.3f} us)" if rounds > 1 else ""
     print(
-        f"[perf][tilelang] {label}: {tl_ms:.3f} ms | "
-        f"{flops / (tl_ms * 1e-3) / 1e12:.1f} TFLOPS | 中位数{tl_rng} ({TL_WARMUP}w/{TL_REPEAT}r)"
+        f"[perf][tilelang] {label}: {tl_us:.3f} us | "
+        f"{flops / (tl_us * 1e-6) / 1e12:.1f} TFLOPS | 中位数{tl_rng} ({TL_WARMUP}w/{TL_REPEAT}r)"
     )
-    print(f"[perf][gbsa] {label}: {gbsa_ms:.3f} ms | 中位数{gbsa_rng} ({GBSA_WARMUP}w/{GBSA_REPEAT}r, 完整调用链)")
+    print(f"[perf][gbsa] {label}: {gbsa_us:.3f} us | 中位数{gbsa_rng} ({GBSA_WARMUP}w/{GBSA_REPEAT}r, 完整调用链)")
     verdict = "tilelang faster" if ratio >= 1 else "GBSA faster"
     print(f"[perf][compare] {label}: GBSA / TileLang = {ratio:.2f}x ({verdict})")
 
-    assert tl_ms > 0 and gbsa_ms > 0, "性能计时结果异常 (<= 0 ms)"
+    assert tl_us > 0 and gbsa_us > 0, "性能计时结果异常 (<= 0 us)"
     if (os.environ.get("PERF_ASSERT_FASTER") or os.environ.get("DSA_GBSA_ASSERT_FASTER", "0")) == "1":
         assert ratio > 1.0, (
             f"tilelang DSA 未优于 GBSA 基准: GBSA/TileLang = {ratio:.2f}x (<= 1.0), "

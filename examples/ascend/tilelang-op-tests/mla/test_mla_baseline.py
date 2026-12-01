@@ -112,40 +112,40 @@ def _load_sparse_flash_mla():
     raise ImportError("sparse_flash_mla / sparse_flash_mla_metadata 未找到 (需安装 cann_ops_transformer 或 cann_ops_transformer_custom)")
 
 
-def _bench_ms(fn):
+def _bench_us(fn):
     from tilelang.profiler import do_bench
 
     backend = os.environ.get("MLA_BENCH_BACKEND", "msprof_detail")
     prof = do_bench(fn, backend=backend, _n_warmup=OPS_WARMUP, _n_repeat=OPS_REPEAT)
     if hasattr(prof, "dur_ns"):
-        return prof.dur_ns / 1e6
-    return float(prof)
+        return prof.dur_ns / 1e3
+    return float(prof) * 1000
 
 
-def _compare_report(tl_ms, ops_ms, tag, extra=""):
-    ratio = ops_ms / tl_ms if tl_ms > 0 else float("inf")
+def _compare_report(tl_us, ops_us, tag, extra=""):
+    ratio = ops_us / tl_us if tl_us > 0 else float("inf")
     verdict = "tilelang faster" if ratio >= 1 else "ops faster"
-    print(f"[perf][tilelang] {tag}: {tl_ms:.3f} ms")
-    print(f"[perf][ops]      {tag}: {ops_ms:.3f} ms{extra}")
+    print(f"[perf][tilelang] {tag}: {tl_us:.3f} us")
+    print(f"[perf][ops]      {tag}: {ops_us:.3f} us{extra}")
     print(f"[perf][compare]  {tag}: ops / tilelang = {ratio:.2f}x ({verdict})")
     return ratio
 
 
 def _run_rounds(tl_fn, ops_fn, tag):
-    """多轮 A/B 交替计时 (中位数), 返回 (tl_ms, ops_ms, ratio)."""
+    """多轮 A/B 交替计时 (中位数), 返回 (tl_us, ops_us, ratio)."""
     rounds = max(1, int(os.environ.get("PERF_ROUNDS") or os.environ.get("MLA_GBSA_ROUNDS") or "1"))
     tl_times, ops_times = [], []
     for r in range(rounds):
         if r % 2 == 0:
-            tl_ms = _bench_ms(tl_fn)
-            ops_ms = _bench_ms(ops_fn)
+            tl_us = _bench_us(tl_fn)
+            ops_us = _bench_us(ops_fn)
         else:
-            ops_ms = _bench_ms(ops_fn)
-            tl_ms = _bench_ms(tl_fn)
-        tl_times.append(tl_ms)
-        ops_times.append(ops_ms)
+            ops_us = _bench_us(ops_fn)
+            tl_us = _bench_us(tl_fn)
+        tl_times.append(tl_us)
+        ops_times.append(ops_us)
         if rounds > 1:
-            print(f"  round {r+1}/{rounds}: tilelang {tl_ms:.3f} ms | ops {ops_ms:.3f} ms | ratio {ops_ms/tl_ms:.2f}x")
+            print(f"  round {r+1}/{rounds}: tilelang {tl_us:.3f} us | ops {ops_us:.3f} us | ratio {ops_us/tl_us:.2f}x")
     tl = statistics.median(tl_times)
     ops = statistics.median(ops_times)
     return tl, ops, ops / tl if tl > 0 else float("inf")
@@ -281,7 +281,7 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
 
     tl, ops, ratio = _run_rounds(tl_fn, ops_fn, tag)
     flops = 4.0 * seq_len * NUM_HEADS * index_width * HEAD_DIM
-    print(f"[perf][tilelang] {tag}: {tl:.3f} ms | {flops / (tl * 1e-3) / 1e12:.1f} TFLOPS")
+    print(f"[perf][tilelang] {tag}: {tl:.3f} us | {flops / (tl * 1e-6) / 1e12:.1f} TFLOPS")
     _compare_report(tl, ops, tag)
 
     assert tl > 0 and ops > 0
@@ -433,7 +433,7 @@ def test_mla_decode_perf_vs_ops(cfg, npu_device):
 
     tl, ops, ratio = _run_rounds(tl_fn, ops_fn, tag)
     flops = 4.0 * batch * NUM_HEADS * index_width * HEAD_DIM
-    print(f"[perf][tilelang] {tag}: {tl:.3f} ms | {flops / (tl * 1e-3) / 1e12:.1f} useful TFLOPS")
+    print(f"[perf][tilelang] {tag}: {tl:.3f} us | {flops / (tl * 1e-6) / 1e12:.1f} useful TFLOPS")
     _compare_report(tl, ops, tag, extra=" (含反量化)")
 
     assert tl > 0 and ops > 0

@@ -165,16 +165,16 @@ def main(argv=None):
                 w = TL_WARMUP if name == "tilelang" else FIA_WARMUP
                 n = TL_REPEAT if name == "tilelang" else FIA_REPEAT
                 prof = do_bench(calls[name], backend="msprof", _n_warmup=w, _n_repeat=n)
-                ms = (float(prof.dur_ns) / 1e6) if hasattr(prof, "dur_ns") else float(prof)
-                timings[name].append(ms)
+                us = (float(prof.dur_ns) / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
+                timings[name].append(us)
 
         tl_med = statistics.median(timings["tilelang"])
         fia_med = statistics.median(timings["fia"])
         speedup = fia_med / tl_med if tl_med > 0 else float("inf")
-        print(f"[perf][tilelang] {label}: {tl_med:.3f} ms | "
-              f"{flops / (tl_med * 1e-3) / 1e12:.1f} TFLOPS | 中位数 ({TL_WARMUP}w/{TL_REPEAT}r)", flush=True)
-        print(f"[perf][fia] {label}: {fia_med:.3f} ms | "
-              f"{flops / (fia_med * 1e-3) / 1e12:.1f} TFLOPS | 中位数 ({FIA_WARMUP}w/{FIA_REPEAT}r)", flush=True)
+        print(f"[perf][tilelang] {label}: {tl_med:.3f} us | "
+              f"{flops / (tl_med * 1e-6) / 1e12:.1f} TFLOPS | 中位数 ({TL_WARMUP}w/{TL_REPEAT}r)", flush=True)
+        print(f"[perf][fia] {label}: {fia_med:.3f} us | "
+              f"{flops / (fia_med * 1e-6) / 1e12:.1f} TFLOPS | 中位数 ({FIA_WARMUP}w/{FIA_REPEAT}r)", flush=True)
         print(f"[perf][compare] {label}: FIA / TileLang = {speedup:.2f}x "
               f"({'tilelang faster' if speedup >= 1 else 'FIA faster'}) [case_id={label}]", flush=True)
         return 0 if metrics["passed"] else 1

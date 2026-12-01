@@ -91,13 +91,14 @@ def _load_flash_attn():
     raise ImportError("flash_attn / flash_attn_metadata 未找到 (需安装 cann_ops_transformer 或 cann_ops_transformer_custom)")
 
 
-def _bench_ms(fn, backend="msprof"):
+def _bench_us(fn, backend="msprof"):
     from tilelang.profiler import do_bench
 
-    return float(do_bench(
+    ms = float(do_bench(
         fn, _n_warmup=FA_WARMUP, _n_repeat=FA_REPEAT, backend=backend,
         device=torch.device("npu"), early_stop_baseline=None,
     ))
+    return ms * 1000
 
 
 def _make_inputs(q_len, kv_len, device, seed=20260808):
@@ -198,23 +199,23 @@ def test_mha_perf_vs_flashattn(cfg, npu_device):
     tl_times, fa_times = [], []
     for r in range(rounds):
         if r % 2 == 0:
-            tl_ms = _bench_ms(tilelang_fn)
-            fa_ms = _bench_ms(flashattn_fn)
+            tl_us = _bench_us(tilelang_fn)
+            fa_us = _bench_us(flashattn_fn)
         else:
-            fa_ms = _bench_ms(flashattn_fn)
-            tl_ms = _bench_ms(tilelang_fn)
-        tl_times.append(tl_ms)
-        fa_times.append(fa_ms)
+            fa_us = _bench_us(flashattn_fn)
+            tl_us = _bench_us(tilelang_fn)
+        tl_times.append(tl_us)
+        fa_times.append(fa_us)
         if rounds > 1:
-            print(f"  round {r+1}/{rounds}: tilelang {tl_ms:.3f} ms | flash_attn {fa_ms:.3f} ms | ratio {fa_ms/tl_ms:.2f}x")
+            print(f"  round {r+1}/{rounds}: tilelang {tl_us:.3f} us | flash_attn {fa_us:.3f} us | ratio {fa_us/tl_us:.2f}x")
 
     tl = statistics.median(tl_times)
     fa = statistics.median(fa_times)
     ratio = fa / tl if tl > 0 else float("inf")
     verdict = "tilelang faster" if ratio >= 1 else "flash_attn faster"
 
-    print(f"[perf][tilelang]   {tag}: {tl:.3f} ms")
-    print(f"[perf][flash_attn] {tag}: {fa:.3f} ms")
+    print(f"[perf][tilelang]   {tag}: {tl:.3f} us")
+    print(f"[perf][flash_attn] {tag}: {fa:.3f} us")
     print(f"[perf][compare]    {tag}: flash_attn / tilelang = {ratio:.2f}x ({verdict})")
 
     assert tl > 0 and fa > 0

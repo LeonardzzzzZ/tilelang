@@ -22,6 +22,7 @@ import sys
 
 RE_STATUS = re.compile(r"(\d+)\s+(passed|failed|skipped|error|errors|xfailed|xpassed)")
 RE_PERF = re.compile(r"\[perf\](?:\[(\w+)\])?[ \t]*(.+)")
+RE_TL_US = re.compile(r"\[perf\]\[tilelang\][^:\n]*:[ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*us")
 RE_TL_MS = re.compile(r"\[perf\]\[tilelang\][^:\n]*:[ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*ms")
 RE_CORRECTNESS = re.compile(r"\[correctness\][ \t]*(.*)")
 RE_MAX_ABS = re.compile(r"max_abs(?:[_a-zA-Z]*)=([0-9.eE+-]+)")
@@ -124,11 +125,17 @@ def _parse_perf(log_text: str) -> str:
     return " ; ".join(items)[:400]
 
 
-def _parse_tilelang_ms(log_text: str) -> str:
-    """提取统一的 tilelang kernel 耗时 (ms, 3 位小数); 无性能行时返回 '—'。"""
-    match = RE_TL_MS.search(log_text)
+def _parse_tilelang_us(log_text: str) -> str:
+    """提取统一的 tilelang kernel 耗时 (us, 3 位小数); 无性能行时返回 '—'。
+
+    优先解析微秒输出 (当前口径); 兼容旧的毫秒输出 (×1000 换算为微秒)。
+    """
+    match = RE_TL_US.search(log_text)
     if match:
         return f"{float(match.group(1)):.3f}"
+    match = RE_TL_MS.search(log_text)
+    if match:
+        return f"{float(match.group(1)) * 1000:.3f}"
     return "—"
 
 
@@ -188,7 +195,7 @@ def main():
                 "用例类型": kind,
                 "测试状态": status,
                 "精度测试结果": _parse_precision(log_text, status, kind),
-                "tilelang耗时(ms)": _parse_tilelang_ms(log_text) if kind == "性能" else "—",
+                "tilelang耗时(us)": _parse_tilelang_us(log_text) if kind == "性能" else "—",
                 "性能测试数据": _parse_perf(log_text) if kind == "性能" else "—",
                 "耗时(秒)": row["seconds"],
                 "日志文件": str(log_path),
@@ -210,7 +217,7 @@ def main():
 
     # ---- CSV ----
     csv_path = out_dir / "summary.csv"
-    fields = ["序号", "用例名称", "算子名称", "shape", "用例类型", "测试状态", "精度测试结果", "tilelang耗时(ms)", "性能测试数据", "耗时(秒)", "日志文件"]
+    fields = ["序号", "用例名称", "算子名称", "shape", "用例类型", "测试状态", "精度测试结果", "tilelang耗时(us)", "性能测试数据", "耗时(秒)", "日志文件"]
     with csv_path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()

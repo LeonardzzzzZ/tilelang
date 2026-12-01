@@ -479,16 +479,17 @@ def test_kda_correctness(cfg, npu_device):
     )
 
 
-def _bench_ms(fn):
+def _bench_us(fn):
     from tilelang.profiler import do_bench
 
     backend = os.environ.get("KDA_BENCH_BACKEND", "msprof")
-    return float(do_bench(fn, _n_warmup=PERF_WARMUP, _n_repeat=PERF_REPEAT, backend=backend, device=torch.device("npu"), early_stop_baseline=None))
+    ms = float(do_bench(fn, _n_warmup=PERF_WARMUP, _n_repeat=PERF_REPEAT, backend=backend, device=torch.device("npu"), early_stop_baseline=None))
+    return ms * 1000
 
 
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=PERF_IDS)
 def test_kda_perf(cfg, npu_device):
-    """性能: tilelang 耗时 (ms, 3 位小数), 端到端调用 KDAChunkPrefill.
+    """性能: tilelang 耗时 (us, 3 位小数), 端到端调用 KDAChunkPrefill.
 
     上游 run_prefill.py --mode bench 口径: do_bench(msprof), 8 预热 / 20 重复。
     输出为 [T, H, 128] 每次调用端到端 (prepare + state + output 三阶段)。
@@ -512,11 +513,11 @@ def test_kda_perf(cfg, npu_device):
     _call()  # 预热 (含编译)
     torch.npu.synchronize()
 
-    ms = _bench_ms(_call)
+    us = _bench_us(_call)
     useful_flops = 4 * total * cfg["heads"] * DIM_K  # delta rule 等效 FLOPs
-    tflops = useful_flops / (ms * 1e-3) / 1e12
+    tflops = useful_flops / (us * 1e-6) / 1e12
     print(
-        f"[perf][tilelang] {_case_id(cfg)}: {ms:.3f} ms | {tflops:.1f} useful TFLOPS "
+        f"[perf][tilelang] {_case_id(cfg)}: {us:.3f} us | {tflops:.1f} useful TFLOPS "
         f"({os.environ.get('KDA_BENCH_BACKEND', 'msprof')}, {PERF_WARMUP}w/{PERF_REPEAT}r)"
     )
-    assert ms > 0
+    assert us > 0

@@ -91,10 +91,11 @@ def _load_chunk_kda_fwd():
     raise ImportError("chunk_kda_fwd 未找到 (需安装 cann_ops_transformer 或 cann_ops_transformer_custom)")
 
 
-def _bench_ms(fn, backend="msprof"):
+def _bench_us(fn, backend="msprof"):
     from tilelang.profiler import do_bench
 
-    return float(do_bench(fn, _n_warmup=GBSA_WARMUP, _n_repeat=GBSA_REPEAT, backend=backend, device=torch.device("npu"), early_stop_baseline=None))
+    ms = float(do_bench(fn, _n_warmup=GBSA_WARMUP, _n_repeat=GBSA_REPEAT, backend=backend, device=torch.device("npu"), early_stop_baseline=None))
+    return ms * 1000
 
 
 @pytest.fixture(scope="module")
@@ -156,23 +157,23 @@ def test_kda_perf_vs_ascendc(cfg, npu_device):
     tl_times, ac_times = [], []
     for r in range(rounds):
         if r % 2 == 0:
-            tl_ms = _bench_ms(tilelang_fn)
-            ac_ms = _bench_ms(ascendc_fn)
+            tl_us = _bench_us(tilelang_fn)
+            ac_us = _bench_us(ascendc_fn)
         else:
-            ac_ms = _bench_ms(ascendc_fn)
-            tl_ms = _bench_ms(tilelang_fn)
-        tl_times.append(tl_ms)
-        ac_times.append(ac_ms)
+            ac_us = _bench_us(ascendc_fn)
+            tl_us = _bench_us(tilelang_fn)
+        tl_times.append(tl_us)
+        ac_times.append(ac_us)
         if rounds > 1:
-            print(f"  round {r+1}/{rounds}: tilelang {tl_ms:.3f} ms | ascendc {ac_ms:.3f} ms | ratio {ac_ms/tl_ms:.2f}x")
+            print(f"  round {r+1}/{rounds}: tilelang {tl_us:.3f} us | ascendc {ac_us:.3f} us | ratio {ac_us/tl_us:.2f}x")
 
     tl = statistics.median(tl_times)
     ac = statistics.median(ac_times)
     ratio = ac / tl if tl > 0 else float("inf")
     verdict = "tilelang faster" if ratio >= 1 else "ascendc faster"
 
-    print(f"[perf][tilelang] {_case_id(cfg)}: {tl:.3f} ms")
-    print(f"[perf][ascendc]  {_case_id(cfg)}: {ac:.3f} ms")
+    print(f"[perf][tilelang] {_case_id(cfg)}: {tl:.3f} us")
+    print(f"[perf][ascendc]  {_case_id(cfg)}: {ac:.3f} us")
     print(f"[perf][compare] {_case_id(cfg)}: ascendc / tilelang = {ratio:.2f}x ({verdict})")
 
     assert tl > 0 and ac > 0

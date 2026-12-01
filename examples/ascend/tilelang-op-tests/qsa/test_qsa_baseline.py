@@ -275,28 +275,28 @@ def test_qsa_perf_vs_gbsa(label, requests, npu_device):
         gbsa_times.append(gbsa_us)
         if rounds > 1:
             print(
-                f"[perf] round {r + 1}/{rounds}: tilelang {tl_us / 1000:.3f} ms | "
-                f"GBSA {gbsa_us / 1000:.3f} ms | ratio {gbsa_us / tl_us:.2f}x"
+                f"[perf] round {r + 1}/{rounds}: tilelang {tl_us:.3f} us | "
+                f"GBSA {gbsa_us:.3f} us | ratio {gbsa_us / tl_us:.2f}x"
             )
 
     tl_med = statistics.median(tl_times)
     gbsa_med = statistics.median(gbsa_times)
     ratio = gbsa_med / tl_med if tl_med > 0 else float("inf")
-    tl_rng = f" (range {min(tl_times) / 1000:.3f}~{max(tl_times) / 1000:.3f} ms)" if rounds > 1 else ""
-    gbsa_rng = f" (range {min(gbsa_times) / 1000:.3f}~{max(gbsa_times) / 1000:.3f} ms)" if rounds > 1 else ""
+    tl_rng = f" (range {min(tl_times):.3f}~{max(tl_times):.3f} us)" if rounds > 1 else ""
+    gbsa_rng = f" (range {min(gbsa_times):.3f}~{max(gbsa_times):.3f} us)" if rounds > 1 else ""
     valid_slots = float((slots >= 0).sum()) / total
     useful_flops = 4 * total * NUM_HEADS * HEAD_DIM * valid_slots
 
     label_id = "qsa_gbsa_" + label
-    print(f"[perf][tilelang] {label_id}: {tl_med / 1000:.3f} ms | "
-          f"{useful_flops / (tl_med / 1000 / 1000) / 1e12:.1f} useful TFLOPS | 中位数{tl_rng} "
+    print(f"[perf][tilelang] {label_id}: {tl_med:.3f} us | "
+          f"{useful_flops / (tl_med * 1e-6) / 1e12:.1f} useful TFLOPS | 中位数{tl_rng} "
           f"({TL_WARMUP}w/{TL_REPEAT}r)")
-    print(f"[perf][gbsa] {label_id}: {gbsa_med / 1000:.3f} ms | 中位数{gbsa_rng} "
+    print(f"[perf][gbsa] {label_id}: {gbsa_med:.3f} us | 中位数{gbsa_rng} "
           f"({GBSA_WARMUP}w/{GBSA_REPEAT}r, 完整调用链)")
     verdict = "tilelang faster" if ratio >= 1 else "GBSA faster"
     print(f"[perf][compare] {label_id}: GBSA / TileLang = {ratio:.2f}x ({verdict})")
 
-    assert tl_med > 0 and gbsa_med > 0, "性能计时结果异常 (<= 0 ms)"
+    assert tl_med > 0 and gbsa_med > 0, "性能计时结果异常 (<= 0 us)"
     if (os.environ.get("PERF_ASSERT_FASTER") or os.environ.get("QSA_GBSA_ASSERT_FASTER", "0")) == "1":
         assert ratio > 1.0, (
             f"tilelang QSA 未优于 GBSA 基准: GBSA/TileLang = {ratio:.2f}x (<= 1.0), "

@@ -14,17 +14,17 @@ value 是 PrimExpr（官方也直接传裸标量 ``T.fill(a, 0)``）。官方专
   ``T.Cast(dtype, value)`` 是 flashmla/官方测试的标准写法；
 - bool 填 3 语义可疑（const(3, bool)），改填 1。
 
-已知缺陷（直接 FAIL，不 xfail 豁免）
-------------------------------------
-**float8_e4m3fn 填充使 bisheng 段错误**（实测，2026-11-25）：规格表①声明
-支持，但生成的合法 C 代码（__vector__ kernel 内 ``fp8_e4_t broadcast_var =
-fp8_e4_t(0x1.8p+1f);`` + UB 标量存储循环）让 bisheng clang 前端在 LLVM IR
-generation 阶段 ``Segmentation fault (core dumped)``（CANN 9.3.0.B050,
-clang 15.0.5）。按用户决定：**不设具名缺陷用例**，``dtype_float8_e4m3fn``
-保留在参数表内，以普通用例形态直接 FAIL 留档（编译器修复后自动转 PASS）。
-注意 ``error_float8_e5m2``（规格②「编译报错」）实测确实抛异常——但**很可能
-是同款段错误而非清洁拒绝**（两格式共享 fp8 标量广播路径），如需区分请查看
-异常文案。
+float8_e4m3fn 填充值通路（用户定位的根因 + 修正）
+----------------------------------------------------
+**根因**：``T.Cast`` 到 float8_e4m3fn 的数值转换不被支持——此前填充值经
+``T.Cast(dt, 3)`` 构造，生成的合法 C 代码（``fp8_e4_t(0x1.8p+1f)`` 构造 +
+UB 标量广播循环）让 bisheng clang 前端（CANN 9.3.0.B050）在 LLVM IR
+generation 阶段 ``Segmentation fault (core dumped)``。
+**修正**：改走 ``T.reinterpret``（op.py:382）——调用端传入目标值的
+E4M3FN 编码字节（如 3.0 -> 0x44），kernel 增加 ``value_u8: T.Tensor((1,),
+"uint8")`` 输入，``value = T.reinterpret(value_u8[0], "float8_e4m3fn")``。
+``error_float8_e5m2`` 负向仍走 T.Cast（规格②要求编译报错）——其异常很可能
+是同款段错误而非清洁拒绝，如需区分请查看异常文案。
 
 上板实测已排除的风险：uint32/uint64/bool 的框架侧输出分配无 EZ1001；
 e5m2 编译失败（如上，机制存疑）。fill 前端无 dtype 检查（fill_op.py 全文
@@ -56,8 +56,8 @@ def _npu_available() -> bool:
 
 
 # 规格支持表①：硬件与 TileLang 均支持（13 种，除 float8_e5m2）。
-# 注意 float8_e4m3fn 实测使 bisheng 段错误（见文件头），按用户决定保留在
-# 参数表内：dtype_float8_e4m3fn 以普通用例形态直接 FAIL 留档。
+# float8_e4m3fn 填充值不走 T.Cast（数值转换不被支持，曾致 bisheng 段错误），
+# 改走 T.reinterpret 编码字节通路，见 _fill_kernel 与文件头。
 _DTYPES = [
     "uint8", "int8", "uint16", "int16", "uint32", "int32",
     "uint64", "int64", "float16", "float32", "bfloat16", "bool",
@@ -131,11 +131,27 @@ def _fill_kernel(case):
     """UB 分配 + T.fill（整块或切片）+ UB→GM 回读。
 
     region 填充：先整块填哨兵 9，再只覆盖目标切片（一维 [s:e] / 二维行
-    [s:e, :]——官方 test_access_footprints.py:653 `T.fill(a[:16, :], ...)` 同款）。"""
+    [s:e, :]——官方 test_access_footprints.py:653 `T.fill(a[:16, :], ...)` 同款）。
+
+    float8_e4m3fn 特殊通路：``T.Cast`` 到 fp8 数值转换不被支持（实测曾致
+    bisheng 段错误），改用 ``T.reinterpret``——调用端传入目标值的 E4M3FN
+    编码字节（如 3.0 -> 0x44），kernel 增加 value_u8 输入。"""
     shape = case.shape
     dt = case.dtype
     value = case.value
     region = case.region
+
+    if dt == "float8_e4m3fn":
+        @T.prim_func
+        def kernel(value_u8: T.Tensor((1,), "uint8"),
+                   C: T.Tensor(shape, "float8_e4m3fn")):
+            with T.Kernel(1):
+                buf = T.alloc_shared(shape, "float8_e4m3fn")
+                value = T.reinterpret(value_u8[0], "float8_e4m3fn")
+                T.fill(buf, value)
+                T.copy(buf, C)
+
+        return kernel
 
     @T.prim_func
     def kernel(C: T.Tensor(shape, dt)):
@@ -177,8 +193,18 @@ def test_fill_general(case):
     tdt = _torch_dtype(case.dtype)
 
     # 官方调用约定：write-only 输出由框架分配，零参数调用（kernel()()）。
-    compiled = tilelang.compile(_fill_kernel(case), target="ascend", out_idx=0)
-    out = compiled()
+    # float8_e4m3fn 例外：reinterpret 通路带 value_u8 输入（E4M3FN 编码字节，
+    # 如 3.0 -> 0x44），C 为第 2 个参数（out_idx=1）。
+    if case.dtype == "float8_e4m3fn":
+        encoded = torch.tensor(case.value, dtype=torch.float32).to(
+            torch.float8_e4m3fn).view(torch.uint8).item()
+        value_u8 = torch.tensor([encoded], dtype=torch.uint8).to(device)
+        compiled = tilelang.compile(
+            _fill_kernel(case), target="ascend", out_idx=1)
+        out = compiled(value_u8)
+    else:
+        compiled = tilelang.compile(_fill_kernel(case), target="ascend", out_idx=0)
+        out = compiled()
     torch.npu.synchronize()
 
     # 期望值先在 float32/int64 上构造再 cast，避开 float8 / bool 的 full 限制。

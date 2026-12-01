@@ -952,12 +952,12 @@ def test_vector_mask_flags(kv_len, npu_device):
 
 
 def _bench_desc(prof, flops: float):
-    """统一性能口径: 返回 (ms, 描述), 描述以 "X.XXX ms" 开头 (3 位小数)。"""
+    """统一性能口径: 返回 (us, 描述), 描述以 "X.XXX us" 开头 (3 位小数)。"""
     if hasattr(prof, "dur_ns"):
-        ms = prof.dur_ns / 1e6
-        return ms, f"{ms:.3f} ms | {prof.tflops(flops):.1f} TFLOPS"
-    ms = float(prof)
-    return ms, f"{ms:.3f} ms | {flops / (ms * 1e-3) / 1e12:.1f} TFLOPS"
+        us = prof.dur_ns / 1e3
+        return us, f"{us:.3f} us | {prof.tflops(flops):.1f} TFLOPS"
+    us = float(prof) * 1000
+    return us, f"{us:.3f} us | {flops / (us * 1e-6) / 1e12:.1f} TFLOPS"
 
 
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=PERF_IDS)
@@ -984,6 +984,6 @@ def test_dsa_perf(cfg, npu_device):
         _n_warmup=PERF_WARMUP,
         _n_repeat=PERF_REPEAT,
     )
-    tl_ms, tl_desc = _bench_desc(prof, flops)
+    tl_us, tl_desc = _bench_desc(prof, flops)
     print(f"[perf][tilelang] {_case_id(cfg)}: {tl_desc}")
-    assert tl_ms > 0, "性能计时结果异常 (<= 0 ms)"
+    assert tl_us > 0, "性能计时结果异常 (<= 0 us)"

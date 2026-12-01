@@ -426,20 +426,20 @@ def test_mla_decode_all_invalid(npu_device):
 
 # ---- 性能 ----
 
-def _bench_ms(fn):
+def _bench_us(fn):
     from tilelang.profiler import do_bench
 
     backend = os.environ.get("MLA_BENCH_BACKEND", "msprof_detail")
     prof = do_bench(fn, backend=backend, _n_warmup=PERF_WARMUP, _n_repeat=PERF_REPEAT)
     if hasattr(prof, "dur_ns"):
-        return prof.dur_ns / 1e6
-    return float(prof)
+        return prof.dur_ns / 1e3
+    return float(prof) * 1000
 
 
 @pytest.mark.parametrize("cfg", PREFILL_PERF + PREFILL_PERF_CASES,
                          ids=PREFILL_PERF_IDS + PREFILL_PERFONLY_IDS)
 def test_mla_prefill_perf(cfg, npu_device):
-    """Prefill 性能: tilelang 耗时 (ms, 3 位小数) + TFLOPS.
+    """Prefill 性能: tilelang 耗时 (us, 3 位小数) + TFLOPS.
 
     含 PREFILL_PERF_CASES 专用大 sq 表 (sq 上界 64k; 逐行 CPU 参考耗时过大,
     不做数值对比, 仅计时)。
@@ -452,16 +452,16 @@ def test_mla_prefill_perf(cfg, npu_device):
     flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, attn_sink=attn_sink)
     torch.npu.synchronize()
 
-    ms = _bench_ms(lambda: flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, attn_sink=attn_sink, validate_values=False))
+    us = _bench_us(lambda: flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, attn_sink=attn_sink, validate_values=False))
     flops = 4.0 * cfg["seq_len"] * NUM_HEADS * cfg["index_width"] * HEAD_DIM
-    tflops = flops / (ms * 1e-3) / 1e12
-    print(f"[perf][tilelang] {_prefill_id(cfg)}: {ms:.3f} ms | {tflops:.1f} TFLOPS")
-    assert ms > 0
+    tflops = flops / (us * 1e-6) / 1e12
+    print(f"[perf][tilelang] {_prefill_id(cfg)}: {us:.3f} us | {tflops:.1f} TFLOPS")
+    assert us > 0
 
 
 @pytest.mark.parametrize("cfg", DECODE_PERF, ids=DECODE_PERF_IDS)
 def test_mla_decode_perf(cfg, npu_device):
-    """Decode 性能: tilelang 耗时 (ms, 3 位小数) + useful TFLOPS."""
+    """Decode 性能: tilelang 耗时 (us, 3 位小数) + useful TFLOPS."""
     q, cache, indices, _ = make_decode_inputs(cfg["batch"], cfg["index_width"], tokens=cfg["tokens"], page_size=cfg["page_size"])
     attn_sink = make_sink(enabled=cfg.get("sink"))
     q, cache, indices = (tensor.to(npu_device) for tensor in (q, cache, indices))
@@ -475,8 +475,8 @@ def test_mla_decode_perf(cfg, npu_device):
     def _call():
         return flash_mla_with_kvcache(q, cache, None, None, HEAD_DIM, metadata, indices=indices, attn_sink=attn_sink, validate_values=False)
 
-    ms = _bench_ms(_call)
+    us = _bench_us(_call)
     flops = 4.0 * cfg["batch"] * NUM_HEADS * cfg["index_width"] * HEAD_DIM
-    tflops = flops / (ms * 1e-3) / 1e12
-    print(f"[perf][tilelang] {_decode_id(cfg)}: {ms:.3f} ms | {tflops:.1f} useful TFLOPS")
-    assert ms > 0
+    tflops = flops / (us * 1e-6) / 1e12
+    print(f"[perf][tilelang] {_decode_id(cfg)}: {us:.3f} us | {tflops:.1f} useful TFLOPS")
+    assert us > 0

@@ -516,17 +516,17 @@ def test_two_tile_handoff(npu_device):
     print("[correctness] qsa_two_tile_handoff: 精确比对 PASS")
 
 
-def _bench_ms(fn, backend):
-    """do_bench 计时, 返回毫秒 (兼容 msprof 的 float 与 msprof_detail 的统计对象)."""
+def _bench_us(fn, backend):
+    """do_bench 计时, 返回微秒 (兼容 msprof 的 float 与 msprof_detail 的统计对象)."""
     prof = do_bench(fn, backend=backend, _n_warmup=PERF_WARMUP, _n_repeat=PERF_REPEAT)
     if hasattr(prof, "dur_ns"):
-        return prof.dur_ns / 1e6
-    return float(prof)
+        return prof.dur_ns / 1e3
+    return float(prof) * 1000
 
 
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=PERF_IDS)
 def test_qsa_perf(cfg, npu_device):
-    """性能用例: tilelang 耗时 (ms, 3 位小数) + useful TFLOPS (按有效槽位折算).
+    """性能用例: tilelang 耗时 (us, 3 位小数) + useful TFLOPS (按有效槽位折算).
 
     计时 lambda 只含 kernel 调用 (输入预处理在计时外), backend 默认 msprof
     (上游 run.py 口径); useful FLOPS = 4 · tokens · 24 · 256 · 有效槽位占比。
@@ -538,16 +538,16 @@ def test_qsa_perf(cfg, npu_device):
     torch.npu.synchronize()
 
     backend = os.environ.get("QSA_BENCH_BACKEND", "msprof")
-    ms = _bench_ms(lambda: kernel(*prepared), backend)
+    us = _bench_us(lambda: kernel(*prepared), backend)
     if cfg.get("requests"):
         total_r = sum(q for q, _ in cfg["requests"])
     else:
         total_r = cfg["tokens"]
     valid_slots = float((indices >= 0).sum()) / total_r
     useful_flops = 4 * total_r * NUM_HEADS * HEAD_DIM * valid_slots
-    tflops = useful_flops / (ms * 1e-3) / 1e12
+    tflops = useful_flops / (us * 1e-6) / 1e12
     print(
-        f"[perf][tilelang] {_case_id(cfg)}: {ms:.3f} ms | {tflops:.1f} useful TFLOPS "
+        f"[perf][tilelang] {_case_id(cfg)}: {us:.3f} us | {tflops:.1f} useful TFLOPS "
         f"| 有效槽位占比 {valid_slots:.2%} ({backend}, {PERF_WARMUP}w/{PERF_REPEAT}r)"
     )
-    assert ms > 0, "性能计时结果异常 (<= 0 ms)"
+    assert us > 0, "性能计时结果异常 (<= 0 us)"

@@ -473,17 +473,17 @@ def test_pre_outputs_feed_post_on_the_same_stream(npu_device):
 #    编译/绑定/首次同步执行均在计时外, 与 fork bench README 一致。
 # ---------------------------------------------------------------------------
 
-def _bench_ms(fn, backend, warmup, repeat):
-    """单次 do_bench 计时, 返回毫秒 (兼容 msprof 统计对象与 float 两种返回)."""
+def _bench_us(fn, backend, warmup, repeat):
+    """单次 do_bench 计时, 返回微秒 (兼容 msprof 统计对象与 float 两种返回)."""
     from tilelang.profiler import do_bench
 
     prof = do_bench(fn, backend=backend, _n_warmup=warmup, _n_repeat=repeat)
-    return (prof.dur_ns / 1e6) if hasattr(prof, "dur_ns") else float(prof)
+    return (prof.dur_ns / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
 
 
 @pytest.mark.parametrize("cfg", PRE_PERF_CASES, ids=PRE_PERF_IDS)
 def test_mhc_pre_perf(cfg, npu_device):
-    """Pre 性能: bind 后计时, tilelang 耗时以 ms (3 位小数) 输出 (fork bench 口径)."""
+    """Pre 性能: bind 后计时, tilelang 耗时以 us (3 位小数) 输出 (fork bench 口径)."""
     inputs = _pre_inputs(cfg["n"], cfg["hidden"], npu_device)
     run = bind_mhc_pre(*inputs)  # 绑定输入, 计时只含执行 + 新鲜输出分配
     with torch.inference_mode():
@@ -491,24 +491,24 @@ def test_mhc_pre_perf(cfg, npu_device):
     torch.npu.synchronize(npu_device)
 
     backend = os.environ.get("MHC_BENCH_BACKEND", "msprof_detail")
-    ms = _bench_ms(lambda: run(), backend, PERF_WARMUP, PERF_REPEAT)
+    us = _bench_us(lambda: run(), backend, PERF_WARMUP, PERF_REPEAT)
     route = _select_kernel(cfg["n"], cfg["hidden"])["route"]
-    print(f"[perf][tilelang] {_pre_case_id(cfg)}: {ms:.3f} ms | pre route={route} | {backend} ({PERF_WARMUP}w/{PERF_REPEAT}r)")
-    assert ms > 0
+    print(f"[perf][tilelang] {_pre_case_id(cfg)}: {us:.3f} us | pre route={route} | {backend} ({PERF_WARMUP}w/{PERF_REPEAT}r)")
+    assert us > 0
 
 
 @pytest.mark.parametrize("cfg", POST_PERF_CASES, ids=POST_PERF_IDS)
 def test_mhc_post_perf(cfg, npu_device):
-    """Post 性能: 计时含验证/输出分配, tilelang 耗时以 ms (3 位小数) 输出 (fork bench 口径)."""
+    """Post 性能: 计时含验证/输出分配, tilelang 耗时以 us (3 位小数) 输出 (fork bench 口径)."""
     inputs = _post_inputs(cfg["batch"], cfg["hidden"], npu_device)
     with torch.inference_mode():
         mhc_post(*inputs, num_vec_cores=cfg.get("cores", 56))
     torch.npu.synchronize(npu_device)
 
     backend = os.environ.get("MHC_BENCH_BACKEND", "msprof_detail")
-    ms = _bench_ms(
+    us = _bench_us(
         lambda: mhc_post(*inputs, num_vec_cores=cfg.get("cores", 56)),
         backend, PERF_WARMUP, PERF_REPEAT,
     )
-    print(f"[perf][tilelang] {_post_case_id(cfg)}: {ms:.3f} ms | post | {backend} ({PERF_WARMUP}w/{PERF_REPEAT}r)")
-    assert ms > 0
+    print(f"[perf][tilelang] {_post_case_id(cfg)}: {us:.3f} us | post | {backend} ({PERF_WARMUP}w/{PERF_REPEAT}r)")
+    assert us > 0

@@ -363,14 +363,15 @@ python -m pytest standalone/l0alloc/test_fill_general.py -v
 (草稿 `compiled(c)` 传输出张量已删); ② 填充值用 `T.Cast(dt, value)`
 (flashmla/官方标准写法; 草稿 `T.cast` 小写未验证), bool 填 1 (const(3, bool)
 语义可疑); ③ 逐字节比对 (`view(torch.uint8)`), 填充值 3/9/1/0 在所有格式
-均可精确表示, 字节相等即数值相等; ④ **已知缺陷: float8_e4m3fn 填充使
-bisheng 段错误**——规格表①声明支持, 但合法生成的 C 代码 (`__vector__`
-kernel 内 UB `fp8_e4_t` 标量广播循环) 让 bisheng clang 前端 (CANN 9.3.0.B050)
-在 LLVM IR generation 阶段 `Segmentation fault (core dumped)`; 按用户决定
-**不设具名缺陷用例**, `dtype_float8_e4m3fn` 保留在参数表内以普通用例形态
-直接 FAIL 留档 (编译器修复后自动转 PASS); `error_float8_e5m2` 实测确实抛异常,
-但**很可能是同款段错误而非规格设想的清洁拒绝** (两格式共享 fp8 标量广播
-路径); ⑤ fill 前端无任何 dtype 检查 (fill_op.py 全文无校验); ⑥ 上板已排除:
+均可精确表示, 字节相等即数值相等; ④ **float8_e4m3fn 填充值通路**——
+`T.Cast` 到 fp8 数值转换不被支持 (用户定位根因: 曾致 bisheng 段错误),
+改走 `T.reinterpret` (op.py:382): kernel 带 `value_u8: (1,) uint8` 输入
+传 E4M3FN 编码字节 (如 3.0 -> 0x44),
+`value = T.reinterpret(value_u8[0], "float8_e4m3fn")`, 调用端用 torch
+fp32→fp8 cast + uint8 view 算出编码字节 (out_idx=1); `error_float8_e5m2`
+负向仍走 T.Cast (规格②要求编译报错), 其异常很可能是同款段错误而非
+规格设想的清洁拒绝 (如需区分请查看异常文案); ⑤ fill 前端无任何 dtype
+检查 (fill_op.py 全文无校验); ⑥ 上板已排除:
 uint32/uint64/bool 框架侧输出分配无 EZ1001; ⑦ torch dtype 惰性解析
 (`getattr(torch, dt)`, 模块级取 torch.uint8 在本地收集环境不可用);
 ⑧ 仅 UB↔GM 拷贝, 预计不触发 #4054。
