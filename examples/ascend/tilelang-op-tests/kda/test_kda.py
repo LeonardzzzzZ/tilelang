@@ -7,6 +7,14 @@
     - 性能口径:      run_prefill.py --mode bench (msprof, 8 预热 / 20 重复)
     仓库地址: https://github.com/shakespearjia/tilelang/tree/kdaSupport/examples/ascend/kda
 
+kernel 更新记录:
+    2026-12-03 合入 yangsichan/tilelang-asc PR#19 提交 bfa5ef0
+    ("[Examples][Ascend] Fix KDA kernel precision issue"): varlen 尾部零填充
+    由标量 T.fill 改为显式 SIMD 写零 (simd_zero_tail_rows / simd_zero_beta_tail),
+    修复短 DMA 隐式 32 字节 padding 泄漏进尾部逻辑行导致的精度问题;
+    接口签名与常量 (BLOCK_T/DIM_K/DT_LOWER_BOUND/ATTN_SCALE) 无变化,
+    测试契约不变, 仅 kernel 内部实现更新。
+
 说明
     KDA 是 Kimi K2/K3 的 Delta Rule 线性注意力: 每 token 状态按 ``exp(g)``
     衰减, delta rule 沿 ``k`` 写入 ``beta * (v - k^T S)``, 输出读 ``q^T S``。

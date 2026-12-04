@@ -335,6 +335,9 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 - kernel 来自 [shakespearjia/tilelang](https://github.com/shakespearjia/tilelang/tree/kdaSupport/examples/ascend/kda)
   (分支 kdaSupport),`kda_prefill.py`(~1600 行)逐字复制。
   `test_kda.py` 整合了上游 run_prefill.py 的 kda_ref 参考、输入生成、varlen 工具和容差判定。
+  2026-12-03 合入 [yangsichan/tilelang-asc PR#19](https://github.com/yangsichan/tilelang-asc/pull/19)
+  提交 `bfa5ef0`(精度修复):varlen 尾部零填充由 `T.fill` 改为 SIMD 写零
+  (`simd_zero_tail_rows`/`simd_zero_beta_tail`),接口与测试契约不变。
 - 契约(Kimi K2/K3 delta rule 线性注意力):B=1 packed BSND,H=HV 偶数,K=V=128,BT=64,
   BF16 激活 + FP32 raw-gate,sigmoid gate 下界 -5,num_seqs ≤ 1024;
   cu_seqlens [N+1] int64(省略 = 单序列 [0,T]);初始/最终状态 FP32 [N,H,128,128];
