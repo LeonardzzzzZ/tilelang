@@ -50,6 +50,7 @@ shape 泛化用例表 (GQA_CASES) 当前为占位集合, 覆盖
 
 import math
 import os
+import statistics
 from dataclasses import dataclass
 
 import pytest
@@ -884,13 +885,26 @@ def test_gqa_correctness(cfg, npu_device):
     )
 
 
-def _bench_desc(prof, flops: float):
-    """统一性能口径: 返回 (us, 描述), 描述以 "X.XXX us" 开头 (3 位小数)。"""
-    if hasattr(prof, "dur_ns"):
-        us = prof.dur_ns / 1e3
-        return us, f"{us:.3f} us | {prof.tflops(flops):.1f} TFLOPS"
-    us = float(prof) * 1000
-    return us, f"{us:.3f} us | {flops / (us * 1e-6) / 1e12:.1f} TFLOPS"
+def _bench_us(fn, backend):
+    """单次 do_bench 计时, 返回微秒 (兼容 msprof 统计对象与 float 两种返回)."""
+    prof = do_bench(fn, backend=backend, _n_warmup=10, _n_repeat=50)
+    return (prof.dur_ns / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
+
+
+def _rounds_us(fn, backend):
+    """PERF_ROUNDS 全局变量控制多轮 do_bench 取中位数 (默认 1 轮 = fork 口径)。
+
+    中间轮输出 '[perf] round i/N' (不带 [perf][tilelang] 前缀, 不影响汇总解析);
+    最终中位数由调用方打印为 [perf][tilelang] 行 —— 汇总表以中位数为准。
+    """
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    times = []
+    for r in range(rounds):
+        us = _bench_us(fn, backend)
+        times.append(us)
+        if rounds > 1:
+            print(f"[perf] round {r + 1}/{rounds}: {us:.3f} us")
+    return statistics.median(times)
 
 
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=PERF_IDS)
@@ -909,9 +923,10 @@ def test_gqa_perf(cfg, npu_device):
     backend = os.environ.get("GQA_BENCH_BACKEND", "msprof_detail")
     flops = 4.0 * (S1 * G) * S2 * D
 
-    prof = do_bench(lambda: kernel(Q, K, V), backend=backend, _n_warmup=10, _n_repeat=50)
-    tl_us, tl_desc = _bench_desc(prof, flops)
-    print(f"[perf][tilelang] {_case_id(cfg)}: {tl_desc}")
+    tl_us = _rounds_us(lambda: kernel(Q, K, V), backend)
+    n_rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    suffix = f", {n_rounds} 轮中位数" if n_rounds > 1 else ""
+    print(f"[perf][tilelang] {_case_id(cfg)}: {tl_us:.3f} us | {flops / (tl_us * 1e-6) / 1e12:.1f} TFLOPS{suffix}")
 
     if os.environ.get("GQA_BENCH_TORCH", "1") != "0":
         try:
@@ -919,16 +934,13 @@ def test_gqa_perf(cfg, npu_device):
             q_sdpa = Q.view(S1, G, D).permute(1, 0, 2).unsqueeze(0).contiguous()
             k_sdpa = K.unsqueeze(0).unsqueeze(0)
             v_sdpa = V.unsqueeze(0).unsqueeze(0)
-            ref_prof = do_bench(
+            torch_us = _rounds_us(
                 lambda: torch.nn.functional.scaled_dot_product_attention(
                     q_sdpa, k_sdpa, v_sdpa, scale=softmax_scale
                 ),
-                backend=backend,
-                _n_warmup=10,
-                _n_repeat=50,
+                backend,
             )
-            torch_us, torch_desc = _bench_desc(ref_prof, flops)
-            print(f"[perf][torch]    {_case_id(cfg)}: {torch_desc}")
+            print(f"[perf][torch]    {_case_id(cfg)}: {torch_us:.3f} us | {flops / (torch_us * 1e-6) / 1e12:.1f} TFLOPS{suffix}")
             if torch_us > 0 and tl_us > 0:
                 ratio = torch_us / tl_us
                 verdict = f"speedup: {ratio:.2f}x" if ratio >= 1 else f"torch is {1 / ratio:.2f}x faster"

@@ -56,6 +56,7 @@ MLA decode 形状泛化规格 (用户提供, 对应 decode kernel Sq=1 + FP8 pag
 
 import math
 import os
+import statistics
 import sys
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -436,6 +437,22 @@ def _bench_us(fn):
     return float(prof) * 1000
 
 
+def _rounds_us(fn):
+    """PERF_ROUNDS 全局变量控制多轮 do_bench 取中位数 (默认 1 轮 = 上游口径)。
+
+    中间轮输出 '[perf] round i/N' (不带 [perf][tilelang] 前缀, 不影响汇总解析);
+    最终中位数由调用方打印为 [perf][tilelang] 行 —— 汇总表以中位数为准。
+    """
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    times = []
+    for r in range(rounds):
+        us = _bench_us(fn)
+        times.append(us)
+        if rounds > 1:
+            print(f"[perf] round {r + 1}/{rounds}: {us:.3f} us")
+    return statistics.median(times)
+
+
 @pytest.mark.parametrize("cfg", PREFILL_PERF + PREFILL_PERF_CASES,
                          ids=PREFILL_PERF_IDS + PREFILL_PERFONLY_IDS)
 def test_mla_prefill_perf(cfg, npu_device):
@@ -452,10 +469,12 @@ def test_mla_prefill_perf(cfg, npu_device):
     flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, attn_sink=attn_sink)
     torch.npu.synchronize()
 
-    us = _bench_us(lambda: flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, attn_sink=attn_sink, validate_values=False))
+    us = _rounds_us(lambda: flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, attn_sink=attn_sink, validate_values=False))
     flops = 4.0 * cfg["seq_len"] * NUM_HEADS * cfg["index_width"] * HEAD_DIM
     tflops = flops / (us * 1e-6) / 1e12
-    print(f"[perf][tilelang] {_prefill_id(cfg)}: {us:.3f} us | {tflops:.1f} TFLOPS")
+    n_rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    suffix = f", {n_rounds} 轮中位数" if n_rounds > 1 else ""
+    print(f"[perf][tilelang] {_prefill_id(cfg)}: {us:.3f} us | {tflops:.1f} TFLOPS{suffix}")
     assert us > 0
 
 
@@ -475,8 +494,10 @@ def test_mla_decode_perf(cfg, npu_device):
     def _call():
         return flash_mla_with_kvcache(q, cache, None, None, HEAD_DIM, metadata, indices=indices, attn_sink=attn_sink, validate_values=False)
 
-    us = _bench_us(_call)
+    us = _rounds_us(_call)
     flops = 4.0 * cfg["batch"] * NUM_HEADS * cfg["index_width"] * HEAD_DIM
     tflops = flops / (us * 1e-6) / 1e12
-    print(f"[perf][tilelang] {_decode_id(cfg)}: {us:.3f} us | {tflops:.1f} useful TFLOPS")
+    n_rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    suffix = f", {n_rounds} 轮中位数" if n_rounds > 1 else ""
+    print(f"[perf][tilelang] {_decode_id(cfg)}: {us:.3f} us | {tflops:.1f} useful TFLOPS{suffix}")
     assert us > 0

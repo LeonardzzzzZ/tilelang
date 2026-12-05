@@ -51,6 +51,7 @@ shape 泛化用例表 (QSA_CASES) 支持两种形式:
 """
 
 import os
+import statistics
 import sys
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -524,6 +525,22 @@ def _bench_us(fn, backend):
     return float(prof) * 1000
 
 
+def _rounds_us(fn, backend):
+    """PERF_ROUNDS 全局变量控制多轮 do_bench 取中位数 (默认 1 轮 = 上游口径)。
+
+    中间轮输出 '[perf] round i/N' (不带 [perf][tilelang] 前缀, 不影响汇总解析);
+    最终中位数由调用方打印为 [perf][tilelang] 行 —— 汇总表以中位数为准。
+    """
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    times = []
+    for r in range(rounds):
+        us = _bench_us(fn, backend)
+        times.append(us)
+        if rounds > 1:
+            print(f"[perf] round {r + 1}/{rounds}: {us:.3f} us")
+    return statistics.median(times)
+
+
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=PERF_IDS)
 def test_qsa_perf(cfg, npu_device):
     """性能用例: tilelang 耗时 (us, 3 位小数) + useful TFLOPS (按有效槽位折算).
@@ -538,7 +555,7 @@ def test_qsa_perf(cfg, npu_device):
     torch.npu.synchronize()
 
     backend = os.environ.get("QSA_BENCH_BACKEND", "msprof")
-    us = _bench_us(lambda: kernel(*prepared), backend)
+    us = _rounds_us(lambda: kernel(*prepared), backend)
     if cfg.get("requests"):
         total_r = sum(q for q, _ in cfg["requests"])
     else:
@@ -546,8 +563,10 @@ def test_qsa_perf(cfg, npu_device):
     valid_slots = float((indices >= 0).sum()) / total_r
     useful_flops = 4 * total_r * NUM_HEADS * HEAD_DIM * valid_slots
     tflops = useful_flops / (us * 1e-6) / 1e12
+    n_rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    suffix = f", {n_rounds} 轮中位数" if n_rounds > 1 else ""
     print(
-        f"[perf][tilelang] {_case_id(cfg)}: {us:.3f} us | {tflops:.1f} useful TFLOPS "
+        f"[perf][tilelang] {_case_id(cfg)}: {us:.3f} us | {tflops:.1f} useful TFLOPS{suffix} "
         f"| 有效槽位占比 {valid_slots:.2%} ({backend}, {PERF_WARMUP}w/{PERF_REPEAT}r)"
     )
     assert us > 0, "性能计时结果异常 (<= 0 us)"

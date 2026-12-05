@@ -54,6 +54,7 @@ shape 泛化用例表 (MHC_PRE_CASES / MHC_POST_CASES) 当前为 fork 测试全�
 
 import math
 import os
+import statistics
 import sys
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -481,6 +482,22 @@ def _bench_us(fn, backend, warmup, repeat):
     return (prof.dur_ns / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
 
 
+def _rounds_us(fn, backend):
+    """PERF_ROUNDS 全局变量控制多轮 do_bench 取中位数 (默认 1 轮 = fork 口径)。
+
+    中间轮输出 '[perf] round i/N' (不带 [perf][tilelang] 前缀, 不影响汇总解析);
+    最终中位数由调用方打印为 [perf][tilelang] 行 —— 汇总表以中位数为准。
+    """
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    times = []
+    for r in range(rounds):
+        us = _bench_us(fn, backend, PERF_WARMUP, PERF_REPEAT)
+        times.append(us)
+        if rounds > 1:
+            print(f"[perf] round {r + 1}/{rounds}: {us:.3f} us")
+    return statistics.median(times)
+
+
 @pytest.mark.parametrize("cfg", PRE_PERF_CASES, ids=PRE_PERF_IDS)
 def test_mhc_pre_perf(cfg, npu_device):
     """Pre 性能: bind 后计时, tilelang 耗时以 us (3 位小数) 输出 (fork bench 口径)."""
@@ -491,9 +508,11 @@ def test_mhc_pre_perf(cfg, npu_device):
     torch.npu.synchronize(npu_device)
 
     backend = os.environ.get("MHC_BENCH_BACKEND", "msprof_detail")
-    us = _bench_us(lambda: run(), backend, PERF_WARMUP, PERF_REPEAT)
+    us = _rounds_us(lambda: run(), backend)
     route = _select_kernel(cfg["n"], cfg["hidden"])["route"]
-    print(f"[perf][tilelang] {_pre_case_id(cfg)}: {us:.3f} us | pre route={route} | {backend} ({PERF_WARMUP}w/{PERF_REPEAT}r)")
+    n_rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    suffix = f", {n_rounds} 轮中位数" if n_rounds > 1 else ""
+    print(f"[perf][tilelang] {_pre_case_id(cfg)}: {us:.3f} us | pre route={route}{suffix} | {backend} ({PERF_WARMUP}w/{PERF_REPEAT}r)")
     assert us > 0
 
 
@@ -506,9 +525,11 @@ def test_mhc_post_perf(cfg, npu_device):
     torch.npu.synchronize(npu_device)
 
     backend = os.environ.get("MHC_BENCH_BACKEND", "msprof_detail")
-    us = _bench_us(
+    us = _rounds_us(
         lambda: mhc_post(*inputs, num_vec_cores=cfg.get("cores", 56)),
-        backend, PERF_WARMUP, PERF_REPEAT,
+        backend,
     )
-    print(f"[perf][tilelang] {_post_case_id(cfg)}: {us:.3f} us | post | {backend} ({PERF_WARMUP}w/{PERF_REPEAT}r)")
+    n_rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    suffix = f", {n_rounds} 轮中位数" if n_rounds > 1 else ""
+    print(f"[perf][tilelang] {_post_case_id(cfg)}: {us:.3f} us | post{suffix} | {backend} ({PERF_WARMUP}w/{PERF_REPEAT}r)")
     assert us > 0

@@ -58,6 +58,28 @@ def _op_name(path: str) -> str:
     return p.split("/")[0] if "/" in p else p
 
 
+def _kernel_name(path: str, function: str) -> str:
+    """按测试文件与函数推导该用例的被测 kernel 名 (主测试=tilelang kernel;
+    基准用例=tilelang kernel vs 对标算子)。"""
+    p = path.replace("\\", "/")
+    if p.startswith("kda/"):
+        return "KDAChunkPrefill vs chunk_kda_fwd" if "baseline" in p else "KDAChunkPrefill"
+    if p.startswith("mha/"):
+        return "flash_attention_fwd vs flash_attn" if "baseline" in p else "flash_attention_fwd"
+    if p.startswith("mla/"):
+        base = "flash_mla_sparse_fwd" if "prefill" in function else "flash_mla_with_kvcache"
+        return f"{base} vs sparse_flash_mla" if "baseline" in p else base
+    if p.startswith("qsa/"):
+        return "compile_qsa vs GBSA" if "baseline" in p else "compile_qsa"
+    if p.startswith("dsa/"):
+        return "glm_dsa_fwd vs GBSA" if "baseline" in p else "glm_dsa_fwd"
+    if p.startswith("gqa/"):
+        return "flash_attention_fwd vs FIA" if "baseline" in p else "flash_attention_fwd"
+    if p.startswith("mhc/"):
+        return "mhc_pre" if "pre" in function else "mhc_post"
+    return "—"
+
+
 def _case_kind(function: str) -> str:
     if "perf" in function:
         return "性能"
@@ -191,6 +213,7 @@ def main():
                 "序号": row["order"],
                 "用例名称": nodeid,
                 "算子名称": _op_name(path),
+                "kernel_name": _kernel_name(path, function),
                 "shape": _shape_of(nodeid),
                 "用例类型": kind,
                 "测试状态": status,
@@ -217,7 +240,7 @@ def main():
 
     # ---- CSV ----
     csv_path = out_dir / "summary.csv"
-    fields = ["序号", "用例名称", "算子名称", "shape", "用例类型", "测试状态", "精度测试结果", "tilelang耗时(us)", "性能测试数据", "耗时(秒)", "日志文件"]
+    fields = ["序号", "用例名称", "算子名称", "kernel_name", "shape", "用例类型", "测试状态", "精度测试结果", "tilelang耗时(us)", "性能测试数据", "耗时(秒)", "日志文件"]
     with csv_path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()

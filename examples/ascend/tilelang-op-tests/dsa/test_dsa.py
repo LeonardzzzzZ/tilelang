@@ -49,6 +49,7 @@ shape 泛化用例表 (DSA_CASES) 当前为 fork test_glm_dsa.py 的 14 个 atte
 """
 
 import os
+import statistics
 from dataclasses import dataclass
 
 import pytest
@@ -958,13 +959,26 @@ def test_vector_mask_flags(kv_len, npu_device):
     print(f"[vector-mask] kv_len={kv_len}: 4 组 mask flag 全部精确匹配 PASS")
 
 
-def _bench_desc(prof, flops: float):
-    """统一性能口径: 返回 (us, 描述), 描述以 "X.XXX us" 开头 (3 位小数)。"""
-    if hasattr(prof, "dur_ns"):
-        us = prof.dur_ns / 1e3
-        return us, f"{us:.3f} us | {prof.tflops(flops):.1f} TFLOPS"
-    us = float(prof) * 1000
-    return us, f"{us:.3f} us | {flops / (us * 1e-6) / 1e12:.1f} TFLOPS"
+def _bench_us(fn, backend):
+    """单次 do_bench 计时, 返回微秒 (兼容 msprof 统计对象与 float 两种返回)."""
+    prof = do_bench(fn, backend=backend, _n_warmup=PERF_WARMUP, _n_repeat=PERF_REPEAT)
+    return (prof.dur_ns / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
+
+
+def _rounds_us(fn, backend):
+    """PERF_ROUNDS 全局变量控制多轮 do_bench 取中位数 (默认 1 轮 = fork 口径)。
+
+    中间轮输出 '[perf] round i/N' (不带 [perf][tilelang] 前缀, 不影响汇总解析);
+    最终中位数由调用方打印为 [perf][tilelang] 行 —— 汇总表以中位数为准。
+    """
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    times = []
+    for r in range(rounds):
+        us = _bench_us(fn, backend)
+        times.append(us)
+        if rounds > 1:
+            print(f"[perf] round {r + 1}/{rounds}: {us:.3f} us")
+    return statistics.median(times)
 
 
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=PERF_IDS)
@@ -985,12 +999,8 @@ def test_dsa_perf(cfg, npu_device):
 
     backend = os.environ.get("DSA_BENCH_BACKEND", "msprof_detail")
     flops = 4.0 * cfg["batch_size"] * cfg["seq_len"] * NUM_HEADS * HEAD_DIM * min(INDEX_TOPK, cfg["kv_len"])
-    prof = do_bench(
-        lambda: kernel(q, k, v, indices, mask_u8),
-        backend=backend,
-        _n_warmup=PERF_WARMUP,
-        _n_repeat=PERF_REPEAT,
-    )
-    tl_us, tl_desc = _bench_desc(prof, flops)
-    print(f"[perf][tilelang] {_case_id(cfg)}: {tl_desc}")
+    tl_us = _rounds_us(lambda: kernel(q, k, v, indices, mask_u8), backend)
+    n_rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    suffix = f", {n_rounds} 轮中位数" if n_rounds > 1 else ""
+    print(f"[perf][tilelang] {_case_id(cfg)}: {tl_us:.3f} us | {flops / (tl_us * 1e-6) / 1e12:.1f} TFLOPS{suffix}")
     assert tl_us > 0, "性能计时结果异常 (<= 0 us)"

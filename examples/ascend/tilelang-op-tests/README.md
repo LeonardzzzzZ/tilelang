@@ -438,6 +438,10 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
   优先于各算子局部 `*_ROUNDS`,`PERF_ASSERT_FASTER` 优先于局部 `*_ASSERT_FASTER`**
   (如 `PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest ...` 一次设置全部基准的验收+多轮),
   各算子局部变量仍可单独覆盖
+- **主测试 perf 同样受 `PERF_ROUNDS` 控制**:多轮 do_bench 取**中位数**作为最终性能结果
+  (默认 1 轮=各算子上游口径;>1 时输出每轮 `[perf] round i/N`,最终 `[perf][tilelang]`
+  行为中位数并标注"N 轮中位数")——汇总表的 tilelang耗时(us) 以中位数为准
+  (中间轮输出不带 `[perf][tilelang]` 前缀,不影响汇总解析)
 - **主测试 perf 已覆盖全部基准对齐点**(各算子 `*_BASELINE_CASES` 的每个 shape 在
   主测试 perf 表中都有 `perf=True` 镜像,标注"基准镜像"):baseline 因依赖缺失
   skip 时,主测试 perf 仍能给出这些 shape 的 tilelang 单侧耗时;汇总表中同一

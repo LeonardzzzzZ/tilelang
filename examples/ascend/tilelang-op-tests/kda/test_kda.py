@@ -56,6 +56,7 @@ import argparse  # noqa: F401
 import functools
 import math
 import os
+import statistics
 import sys
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -495,6 +496,22 @@ def _bench_us(fn):
     return ms * 1000
 
 
+def _rounds_us(fn):
+    """PERF_ROUNDS 全局变量控制多轮 do_bench 取中位数 (默认 1 轮 = 上游口径)。
+
+    中间轮输出 '[perf] round i/N' (不带 [perf][tilelang] 前缀, 不影响汇总解析);
+    最终中位数由调用方打印为 [perf][tilelang] 行 —— 汇总表以中位数为准。
+    """
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    times = []
+    for r in range(rounds):
+        us = _bench_us(fn)
+        times.append(us)
+        if rounds > 1:
+            print(f"[perf] round {r + 1}/{rounds}: {us:.3f} us")
+    return statistics.median(times)
+
+
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=PERF_IDS)
 def test_kda_perf(cfg, npu_device):
     """性能: tilelang 耗时 (us, 3 位小数), 端到端调用 KDAChunkPrefill.
@@ -521,11 +538,13 @@ def test_kda_perf(cfg, npu_device):
     _call()  # 预热 (含编译)
     torch.npu.synchronize()
 
-    us = _bench_us(_call)
+    us = _rounds_us(_call)
     useful_flops = 4 * total * cfg["heads"] * DIM_K  # delta rule 等效 FLOPs
     tflops = useful_flops / (us * 1e-6) / 1e12
+    n_rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    suffix = f", {n_rounds} 轮中位数" if n_rounds > 1 else ""
     print(
-        f"[perf][tilelang] {_case_id(cfg)}: {us:.3f} us | {tflops:.1f} useful TFLOPS "
+        f"[perf][tilelang] {_case_id(cfg)}: {us:.3f} us | {tflops:.1f} useful TFLOPS{suffix} "
         f"({os.environ.get('KDA_BENCH_BACKEND', 'msprof')}, {PERF_WARMUP}w/{PERF_REPEAT}r)"
     )
     assert us > 0

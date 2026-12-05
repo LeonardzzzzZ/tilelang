@@ -54,6 +54,7 @@ shape 泛化用例表 (MHA_CASES) 按用户规格覆盖:
 
 import math
 import os
+import statistics
 import sys
 from dataclasses import dataclass
 
@@ -843,13 +844,27 @@ def test_mha_correctness(cfg, npu_device):
         )
 
 
-def _bench_desc(prof, flops: float):
-    """统一性能口径: 返回 (us, 描述), 描述以 "X.XXX us" 开头 (3 位小数)。"""
-    if hasattr(prof, "dur_ns"):
-        us = prof.dur_ns / 1e3
-        return us, f"{us:.3f} us | {prof.tflops(flops):.1f} TFLOPS"
-    us = float(prof) * 1000
-    return us, f"{us:.3f} us | {flops / (us * 1e-6) / 1e12:.1f} TFLOPS"
+def _bench_us(fn):
+    """单次 do_bench 计时, 返回微秒 (兼容 msprof 统计对象与 float 两种返回)."""
+    prof = do_bench(fn, backend=os.environ.get("MHA_BENCH_BACKEND", "msprof_detail"),
+                    _n_warmup=PERF_WARMUP, _n_repeat=PERF_REPEAT)
+    return (prof.dur_ns / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
+
+
+def _rounds_us(fn):
+    """PERF_ROUNDS 全局变量控制多轮 do_bench 取中位数 (默认 1 轮 = fork 口径)。
+
+    中间轮输出 '[perf] round i/N' (不带 [perf][tilelang] 前缀, 不影响汇总解析);
+    最终中位数由调用方打印为 [perf][tilelang] 行 —— 汇总表以中位数为准。
+    """
+    rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+    times = []
+    for r in range(rounds):
+        us = _bench_us(fn)
+        times.append(us)
+        if rounds > 1:
+            print(f"[perf] round {r + 1}/{rounds}: {us:.3f} us")
+    return statistics.median(times)
 
 
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=PERF_IDS)
@@ -867,12 +882,11 @@ def test_mha_perf(cfg, npu_device):
         torch.npu.synchronize()
 
         flops = 4.0 * q_len * kv_len * 128
-        prof = do_bench(
-            lambda: kernel(Q, K, V), backend=backend,
-            _n_warmup=PERF_WARMUP, _n_repeat=PERF_REPEAT,
-        )
-        tl_us, tl_desc = _bench_desc(prof, flops)
-        print(f"[perf][tilelang] {_case_id(cfg)} q_len={q_len} kv_len={kv_len}: {tl_desc}")
+        tl_us = _rounds_us(lambda: kernel(Q, K, V))
+        n_rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
+        suffix = f", {n_rounds} 轮中位数" if n_rounds > 1 else ""
+        print(f"[perf][tilelang] {_case_id(cfg)} q_len={q_len} kv_len={kv_len}: "
+              f"{tl_us:.3f} us | {flops / (tl_us * 1e-6) / 1e12:.1f} TFLOPS{suffix}")
 
         if os.environ.get("MHA_BENCH_TORCH", "1") != "0":
             try:
@@ -881,16 +895,13 @@ def test_mha_perf(cfg, npu_device):
                 k_sdpa = K.unsqueeze(0).unsqueeze(0)
                 v_sdpa = V.unsqueeze(0).unsqueeze(0)
                 softmax_scale = 1.0 / math.sqrt(128)
-                ref_prof = do_bench(
+                torch_us = _rounds_us(
                     lambda: torch.nn.functional.scaled_dot_product_attention(
                         q_sdpa, k_sdpa, v_sdpa, scale=softmax_scale
-                    ),
-                    backend=backend,
-                    _n_warmup=PERF_WARMUP,
-                    _n_repeat=PERF_REPEAT,
+                    )
                 )
-                torch_us, torch_desc = _bench_desc(ref_prof, flops)
-                print(f"[perf][torch]    {_case_id(cfg)} q_len={q_len} kv_len={kv_len}: {torch_desc}")
+                print(f"[perf][torch]    {_case_id(cfg)} q_len={q_len} kv_len={kv_len}: "
+                      f"{torch_us:.3f} us | {flops / (torch_us * 1e-6) / 1e12:.1f} TFLOPS{suffix}")
                 if torch_us > 0 and tl_us > 0:
                     ratio = torch_us / tl_us
                     verdict = f"speedup: {ratio:.2f}x" if ratio >= 1 else f"torch is {1 / ratio:.2f}x faster"
