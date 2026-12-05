@@ -29,6 +29,13 @@
     ratio = ops_ms / tilelang_ms, > 1 表示 tilelang 更快 (用户要求 > 1.0x)。
     ops 侧调用失败时打印完整错误后优雅 skip (便于按实际版本调整参数)。
 
+已知现象 (2026-12-05 实测, PERF_ROUNDS=5): prefill 大 shape (sq>=16384) 的
+[perf][tilelang] 比主测试 perf 高 27%~42% —— A/B 交替中 ops 侧大 shape 计时
+(每轮 20s 级重负载 + 反量化) 使 NPU 进入降频态, 紧随其后的 tl 轮次变慢;
+小 shape 与 decode 无此效应 (0~1.3%)。这不是配置不一致 (输入/调用/计时管线
+已逐项核对一致), 而是交替测量与连续测量的热状态语义差异; ratio 语义不受
+影响 (双侧同热状态分布)。与主测试数字严格对齐需牺牲 A/B 公平性, 暂不调整。
+
 用法:
     pytest mla/test_mla_baseline.py -v -s
     PERF_ROUNDS=3 pytest mla/test_mla_baseline.py -v -s   # 全局多轮 (优先于 MLA_GBSA_ROUNDS)
