@@ -1,12 +1,12 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-12-05 12:25:27
-# 用例总数: 308
+# 生成时间: 2026-12-05 14:34:19
+# 用例总数: 310
 #   dsa/test_dsa.py: 29
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
 #   gqa/test_gqa.py: 18
 #   gqa/test_gqa_baseline.py: 7
-#   kda/test_kda.py: 43
+#   kda/test_kda.py: 45
 #   kda/test_kda_baseline.py: 11
 #   mha/test_mha.py: 20
 #   mha/test_mha_baseline.py: 8
@@ -112,6 +112,7 @@ kda/test_kda.py::test_kda_correctness[kda_t6144_n16_h24_vl]
 kda/test_kda.py::test_kda_correctness[kda_t12288_n32_h48_vl]
 kda/test_kda.py::test_kda_correctness[kda_t16384_n128_h96_vl]
 kda/test_kda.py::test_kda_correctness[kda_t1024_n16_h12]
+kda/test_kda.py::test_kda_correctness[kda_t8192_n64_h96]
 kda/test_kda.py::test_kda_correctness[kda_t16384_n64_h96]
 kda/test_kda.py::test_kda_correctness[kda_t32768_n64_h48]
 kda/test_kda.py::test_kda_correctness[kda_t65536_n128_h48]
@@ -127,6 +128,7 @@ kda/test_kda.py::test_kda_perf[kda_t16384_n128_h48]
 kda/test_kda.py::test_kda_perf[kda_t32768_n128_h24]
 kda/test_kda.py::test_kda_perf[kda_t12288_n32_h48_vl]
 kda/test_kda.py::test_kda_perf[kda_t1024_n16_h12]
+kda/test_kda.py::test_kda_perf[kda_t8192_n64_h96]
 kda/test_kda.py::test_kda_perf[kda_t16384_n64_h96]
 kda/test_kda.py::test_kda_perf[kda_t32768_n64_h48]
 kda/test_kda.py::test_kda_perf[kda_t65536_n128_h48]

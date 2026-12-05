@@ -318,6 +318,7 @@ KDA_CASES = [
     dict(total=16384, num_seqs=128, heads=96, varlen=True),
     # -- 性能 (大 shape, 上游 bench 口径) --
     dict(total=1024, num_seqs=16, heads=12, perf=True),   # T 下界 (chunk_kda 基准镜像)
+    dict(total=8192, num_seqs=64, heads=96, perf=True),   # chunk_kda 基准镜像
     dict(total=16384, num_seqs=64, heads=96, perf=True),
     dict(total=32768, num_seqs=64, heads=48, perf=True),
     dict(total=65536, num_seqs=128, heads=48, perf=True),
