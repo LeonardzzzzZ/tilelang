@@ -59,22 +59,20 @@ def _op_name(path: str) -> str:
 
 
 def _kernel_name(path: str, function: str) -> str:
-    """按测试文件与函数推导该用例的被测 kernel 名 (主测试=tilelang kernel;
-    基准用例=tilelang kernel vs 对标算子)。"""
+    """按测试文件与函数推导该用例的被测 tilelang 核函数定义名称."""
     p = path.replace("\\", "/")
     if p.startswith("kda/"):
-        return "KDAChunkPrefill vs chunk_kda_fwd" if "baseline" in p else "KDAChunkPrefill"
+        return "KDAChunkPrefill"
     if p.startswith("mha/"):
-        return "flash_attention_fwd vs flash_attn" if "baseline" in p else "flash_attention_fwd"
+        return "flash_attention_fwd"
     if p.startswith("mla/"):
-        base = "flash_mla_sparse_fwd" if "prefill" in function else "flash_mla_with_kvcache"
-        return f"{base} vs sparse_flash_mla" if "baseline" in p else base
+        return "flash_mla_sparse_fwd" if "prefill" in function else "flash_mla_with_kvcache"
     if p.startswith("qsa/"):
-        return "compile_qsa vs GBSA" if "baseline" in p else "compile_qsa"
+        return "compile_qsa"
     if p.startswith("dsa/"):
-        return "glm_dsa_fwd vs GBSA" if "baseline" in p else "glm_dsa_fwd"
+        return "glm_dsa_fwd"
     if p.startswith("gqa/"):
-        return "flash_attention_fwd vs FIA" if "baseline" in p else "flash_attention_fwd"
+        return "flash_attention_fwd"
     if p.startswith("mhc/"):
         return "mhc_pre" if "pre" in function else "mhc_post"
     return "—"
