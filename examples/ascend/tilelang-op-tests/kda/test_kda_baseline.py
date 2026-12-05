@@ -94,8 +94,11 @@ def _load_chunk_kda_fwd():
 def _bench_us(fn, warmup, repeat, backend="msprof"):
     from tilelang.profiler import do_bench
 
-    ms = float(do_bench(fn, _n_warmup=warmup, _n_repeat=repeat, backend=backend, device=torch.device("npu"), early_stop_baseline=None))
-    return ms * 1000
+    # msprof 返回 float, msprof_detail 返回 KernelProfile (dur_ns), 两种都兼容
+    prof = do_bench(fn, _n_warmup=warmup, _n_repeat=repeat, backend=backend, device=torch.device("npu"), early_stop_baseline=None)
+    if hasattr(prof, "dur_ns"):
+        return prof.dur_ns / 1e3
+    return float(prof) * 1000
 
 
 @pytest.fixture(scope="module")

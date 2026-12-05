@@ -95,14 +95,17 @@ def _load_flash_attn():
 def _bench_us(fn, warmup, repeat):
     from tilelang.profiler import do_bench
 
-    # backend 与主测试 test_mha.py perf 同源 (默认 msprof_detail), 双侧一致,
-    # 保证 baseline 的 [perf][tilelang] 与主测试 perf 数字一致
+    # backend 与主测试 test_mha.py perf 同源 (默认 msprof_detail, 双侧一致),
+    # 保证 baseline 的 [perf][tilelang] 与主测试 perf 数字一致。
+    # msprof 返回 float, msprof_detail 返回 KernelProfile (dur_ns), 两种都兼容。
     backend = os.environ.get("MHA_BENCH_BACKEND", "msprof_detail")
-    ms = float(do_bench(
+    prof = do_bench(
         fn, _n_warmup=warmup, _n_repeat=repeat, backend=backend,
         device=torch.device("npu"), early_stop_baseline=None,
-    ))
-    return ms * 1000
+    )
+    if hasattr(prof, "dur_ns"):
+        return prof.dur_ns / 1e3
+    return float(prof) * 1000
 
 
 def _make_inputs(q_len, kv_len, device, seed=20260808):
