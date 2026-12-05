@@ -148,7 +148,8 @@ DECODE_CASES = [
     dict(batch=1, index_width=2048, tokens=65536, page_size=64, sink=False),
     dict(batch=2, index_width=2048, tokens=131072, page_size=64, sink=True),
     # -- 规格网格代表点 (B × T × tokens) --
-    dict(batch=4, index_width=4096, tokens=262144, page_size=64, sink=False, cache_dtype="int8", perf=True),
+    dict(batch=4, index_width=4096, tokens=262144, page_size=64, sink=False, cache_dtype="int8"),
+    dict(batch=4, index_width=4096, tokens=262144, page_size=64, sink=False, perf=True),   # 基准镜像 (uint8)
     dict(batch=8, index_width=8192, tokens=524288, page_size=64, sink=True),
     dict(batch=8, index_width=2048, tokens=131072, page_size=64, sink=False, perf=True),   # sparse_flash_mla 基准镜像
     dict(batch=32, index_width=8192, tokens=65536, page_size=64, sink=False, perf=True),
@@ -461,9 +462,17 @@ def test_mla_prefill_perf(cfg, npu_device):
     含 PREFILL_PERF_CASES 专用大 sq 表 (sq 上界 64k; 逐行 CPU 参考耗时过大,
     不做数值对比, 仅计时)。
     """
-    q, kv, indices, _ = make_prefill_inputs(cfg["seq_len"], cfg["kv_len"], cfg["index_width"])
-    attn_sink = make_sink(enabled=cfg.get("sink"))
+    # perf 输入与 baseline (test_mla_baseline.py) 完全一致: 无 -1 全有效随机
+    # indices + 同 seed 20260808 —— ops 的 cmp_topk_length 语义要求有效索引为
+    # 前缀, 主测试 perf 换用满载无 -1 口径后 [perf][tilelang] 数字可与 baseline
+    # 直接对齐; correctness 的 -1 契约覆盖由 correctness 用例 (make_prefill_inputs)
+    # 承担
+    g = torch.Generator().manual_seed(20260808)
+    q = torch.randn(cfg["seq_len"], NUM_HEADS, HEAD_DIM, generator=g, dtype=torch.bfloat16)
+    kv = torch.randn(cfg["kv_len"], 1, HEAD_DIM, generator=g, dtype=torch.bfloat16)
+    indices = torch.randint(0, cfg["kv_len"], (cfg["seq_len"], 1, cfg["index_width"]), generator=g, dtype=torch.int32)
     q, kv, indices = (tensor.to(npu_device) for tensor in (q, kv, indices))
+    attn_sink = make_sink(enabled=cfg.get("sink"))
     if attn_sink is not None:
         attn_sink = attn_sink.to(npu_device)
     flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, attn_sink=attn_sink)

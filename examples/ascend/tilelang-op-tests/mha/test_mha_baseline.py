@@ -17,7 +17,8 @@
     双侧同一份 BF16 输入: tilelang 侧单头 [sq,128] kernel —— 对齐点静态编译
     (最优口径, 与 flash_attn 按 shape tiling 一致), 非对齐 sq 点动态编译;
     flash_attn 侧 BSND [B=1, S, 1, D] (H=1) metadata + 主算子。
-    do_bench(msprof, 2 预热 / 5 重复, 上游 bench 口径);
+    tilelang 侧 30w/500r (与主测试 perf 口径一致, 数字可直接对齐),
+    flash_attn 侧 2w/5r (上游 bench 口径); do_bench(msprof);
     ratio = flashattn_ms / tilelang_ms, > 1 表示 tilelang 更快。
 
 用法:
@@ -50,10 +51,10 @@ from test_mha import (
     validate_case,
 )
 
-FA_WARMUP = 2   # 上游 bench 脚本口径
+FA_WARMUP = 2     # 上游 bench 口径 (flash_attn 侧)
 FA_REPEAT = 5
-TL_WARMUP = FA_WARMUP
-TL_REPEAT = FA_REPEAT
+TL_WARMUP = 30    # 与主测试 test_mha.py perf 口径一致 (fork example_mha 30w/500r),
+TL_REPEAT = 500   # 保证 baseline 的 [perf][tilelang] 与主测试 perf 数字一致
 HEAD_DIM = 128
 
 # 性能基准点 (用户 MHA 泛化规格): num_heads=1, head_dim=128, scaling=0.0884,
@@ -64,11 +65,11 @@ BASELINE_CASES = [
     dict(q_len=128, kv_len=128),               # sq=T 下界 128
     dict(q_len=1024, kv_len=1024),             # 小
     dict(q_len=4096, kv_len=4096),             # 中 (fork 基准, M tiles=32)
-    dict(q_len=7168, kv_len=7168),             # 28 核适配 (M tiles=56)
+    dict(q_len=7168, kv_len=7168, num_blocks=28),   # 28 核适配 (与主测试镜像 nb28 一致)
     dict(q_len=4097, kv_len=4096, dynamic=True),   # 非对齐 sq (动态编译路径)
-    dict(q_len=8192, kv_len=16384),            # sq<T 长上下文非方阵
-    dict(q_len=32768, kv_len=32768),           # 大
-    dict(q_len=65536, kv_len=65536),           # sq=T 上界 64k×64k
+    dict(q_len=8192, kv_len=16384, dynamic=True),  # sq<T 长上下文非方阵 (与主测试镜像动态组一致)
+    dict(q_len=32768, kv_len=32768, dynamic=True), # 大 (与主测试镜像动态组一致)
+    dict(q_len=65536, kv_len=65536, dynamic=True), # sq=T 上界 64k×64k (与主测试镜像动态组一致)
 ]
 
 
@@ -91,11 +92,11 @@ def _load_flash_attn():
     raise ImportError("flash_attn / flash_attn_metadata 未找到 (需安装 cann_ops_transformer 或 cann_ops_transformer_custom)")
 
 
-def _bench_us(fn, backend="msprof"):
+def _bench_us(fn, warmup, repeat, backend="msprof"):
     from tilelang.profiler import do_bench
 
     ms = float(do_bench(
-        fn, _n_warmup=FA_WARMUP, _n_repeat=FA_REPEAT, backend=backend,
+        fn, _n_warmup=warmup, _n_repeat=repeat, backend=backend,
         device=torch.device("npu"), early_stop_baseline=None,
     ))
     return ms * 1000
@@ -199,11 +200,11 @@ def test_mha_perf_vs_flashattn(cfg, npu_device):
     tl_times, fa_times = [], []
     for r in range(rounds):
         if r % 2 == 0:
-            tl_us = _bench_us(tilelang_fn)
-            fa_us = _bench_us(flashattn_fn)
+            tl_us = _bench_us(tilelang_fn, TL_WARMUP, TL_REPEAT)
+            fa_us = _bench_us(flashattn_fn, FA_WARMUP, FA_REPEAT)
         else:
-            fa_us = _bench_us(flashattn_fn)
-            tl_us = _bench_us(tilelang_fn)
+            fa_us = _bench_us(flashattn_fn, FA_WARMUP, FA_REPEAT)
+            tl_us = _bench_us(tilelang_fn, TL_WARMUP, TL_REPEAT)
         tl_times.append(tl_us)
         fa_times.append(fa_us)
         if rounds > 1:

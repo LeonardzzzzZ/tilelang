@@ -547,9 +547,27 @@ def test_qsa_perf(cfg, npu_device):
 
     计时 lambda 只含 kernel 调用 (输入预处理在计时外), backend 默认 msprof
     (上游 run.py 口径); useful FLOPS = 4 · tokens · 24 · 256 · 有效槽位占比。
+    requests 形式的 perf 输入与 baseline (test_qsa_baseline.py) 完全一致
+    (selections + 同 seed 7, 延迟 import 避免模块级循环) —— [perf][tilelang]
+    数字可与 baseline 直接对齐; correctness 用例的输入契约覆盖不受影响。
     """
     kernel = build_qsa_kernel(cfg)
-    q, k, v, indices = _make_case_inputs(cfg)
+    if cfg.get("requests"):
+        # 与 baseline 同源输入: selections(requests, seed=7) 的 slots + 同 seed 张量
+        from test_qsa_baseline import selections  # 延迟 import (baseline 模块级 import 本文件)
+
+        seed = 7
+        _, _, slots, _ = selections(cfg["requests"], seed)
+        torch.manual_seed(seed)
+        torch.npu.manual_seed_all(seed)
+        total_q = sum(q for q, _ in cfg["requests"])
+        total_kv = sum(kv for _, kv in cfg["requests"])
+        q = torch.randn(total_q, NUM_HEADS, HEAD_DIM, dtype=torch.bfloat16, device=npu_device)
+        k = torch.randn(total_kv, NUM_KV_HEADS, HEAD_DIM, dtype=torch.bfloat16, device=npu_device)
+        v = torch.randn_like(k)
+        indices = slots.to(npu_device)
+    else:
+        q, k, v, indices = _make_case_inputs(cfg)
     prepared = _prepare_inputs(q, k, v, indices)
     kernel(*prepared)  # 预热 (首次调用包含初始化)
     torch.npu.synchronize()

@@ -213,7 +213,7 @@ def test_qsa_perf_vs_gbsa(label, requests, npu_device):
     validate_case(dict(requests=requests))
     total = sum(q for q, _ in requests)
     s_kv = sum(s for _, s in requests)
-    backend = os.environ.get("QSA_GBSA_BACKEND", "msprof")
+    backend = os.environ.get("QSA_BENCH_BACKEND") or os.environ.get("QSA_GBSA_BACKEND", "msprof")
     print(
         f"\n[baseline] qsa_gbsa_{label}: B={len(requests)}, T={total}, S_kv={s_kv}, "
         f"backend={backend} (GBSA 侧=metadata+主算子, tilelang 侧=kernel)"

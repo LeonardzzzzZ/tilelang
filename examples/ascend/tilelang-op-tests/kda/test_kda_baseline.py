@@ -52,10 +52,10 @@ from test_kda import (
     validate_case,
 )
 
-GBSA_WARMUP = 2   # 上游 bench 脚本口径
+GBSA_WARMUP = 2   # 上游 bench 脚本口径 (ops 侧)
 GBSA_REPEAT = 5
-TL_WARMUP = GBSA_WARMUP
-TL_REPEAT = GBSA_REPEAT
+TL_WARMUP = 8     # 与主测试 test_kda.py perf 口径一致 (上游 run_prefill.py 8w/20r),
+TL_REPEAT = 20    # 保证 baseline 的 [perf][tilelang] 与主测试 perf 数字一致
 
 # 性能基准点 (用户 KDA 泛化规格): T ∈ [2^7, 2^16], H ∈ {96,48,24,12}, N ∈ {16,32,64,128},
 # 显式选取覆盖 T 上下界 / H × N 网格 / varlen 路径的代表性子集 (对齐模式 seq 为 64 倍数)。
@@ -91,10 +91,10 @@ def _load_chunk_kda_fwd():
     raise ImportError("chunk_kda_fwd 未找到 (需安装 cann_ops_transformer 或 cann_ops_transformer_custom)")
 
 
-def _bench_us(fn, backend="msprof"):
+def _bench_us(fn, warmup, repeat, backend="msprof"):
     from tilelang.profiler import do_bench
 
-    ms = float(do_bench(fn, _n_warmup=GBSA_WARMUP, _n_repeat=GBSA_REPEAT, backend=backend, device=torch.device("npu"), early_stop_baseline=None))
+    ms = float(do_bench(fn, _n_warmup=warmup, _n_repeat=repeat, backend=backend, device=torch.device("npu"), early_stop_baseline=None))
     return ms * 1000
 
 
@@ -157,11 +157,11 @@ def test_kda_perf_vs_ascendc(cfg, npu_device):
     tl_times, ac_times = [], []
     for r in range(rounds):
         if r % 2 == 0:
-            tl_us = _bench_us(tilelang_fn)
-            ac_us = _bench_us(ascendc_fn)
+            tl_us = _bench_us(tilelang_fn, TL_WARMUP, TL_REPEAT)
+            ac_us = _bench_us(ascendc_fn, GBSA_WARMUP, GBSA_REPEAT)
         else:
-            ac_us = _bench_us(ascendc_fn)
-            tl_us = _bench_us(tilelang_fn)
+            ac_us = _bench_us(ascendc_fn, GBSA_WARMUP, GBSA_REPEAT)
+            tl_us = _bench_us(tilelang_fn, TL_WARMUP, TL_REPEAT)
         tl_times.append(tl_us)
         ac_times.append(ac_us)
         if rounds > 1:

@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-12-05 10:43:32
-# 用例总数: 307
+# 生成时间: 2026-12-05 12:25:27
+# 用例总数: 308
 #   dsa/test_dsa.py: 29
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
@@ -12,7 +12,7 @@
 #   mha/test_mha_baseline.py: 8
 #   mhc/test_mhc.py: 60
 #   mixed_triton_tilelang/test_mixed_deployment.py: 7
-#   mla/test_mla.py: 39
+#   mla/test_mla.py: 40
 #   mla/test_mla_baseline.py: 10
 #   qsa/test_qsa.py: 35
 #   qsa/test_qsa_baseline.py: 12
@@ -166,9 +166,9 @@ mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_sta_q1024-k1024]
 mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_sta_q4096-k4096]
 mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_sta_q7168-k7168]
 mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_dyn_q4097-k4096]
-mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_sta_q8192-k16384]
-mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_sta_q32768-k32768]
-mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_sta_q65536-k65536]
+mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_dyn_q8192-k16384]
+mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_dyn_q32768-k32768]
+mha/test_mha_baseline.py::test_mha_perf_vs_flashattn[mha_fa_dyn_q65536-k65536]
 mhc/test_mhc.py::test_routing_preserves_original_mk_complete_tiles[2304-4096-mk]
 mhc/test_mhc.py::test_routing_preserves_original_mk_complete_tiles[2305-4096-large]
 mhc/test_mhc.py::test_routing_preserves_original_mk_complete_tiles[2400-4096-mk]
@@ -249,6 +249,7 @@ mla/test_mla.py::test_mla_prefill_all_invalid
 mla/test_mla.py::test_mla_decode_correctness[mla_decode_b1_t2048_tok65536_p64]
 mla/test_mla.py::test_mla_decode_correctness[mla_decode_b2_t2048_tok131072_p64_sink]
 mla/test_mla.py::test_mla_decode_correctness[mla_decode_b4_t4096_tok262144_p64_int8]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b4_t4096_tok262144_p64]
 mla/test_mla.py::test_mla_decode_correctness[mla_decode_b8_t8192_tok524288_p64_sink]
 mla/test_mla.py::test_mla_decode_correctness[mla_decode_b8_t2048_tok131072_p64]
 mla/test_mla.py::test_mla_decode_correctness[mla_decode_b32_t8192_tok65536_p64]
@@ -268,7 +269,7 @@ mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq1024_kv2048_t2048]
 mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq4096_kv65536_t4096]
 mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq16384_kv262144_t8192]
 mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq65536_kv1048576_t2048]
-mla/test_mla.py::test_mla_decode_perf[mla_decode_b4_t4096_tok262144_p64_int8]
+mla/test_mla.py::test_mla_decode_perf[mla_decode_b4_t4096_tok262144_p64]
 mla/test_mla.py::test_mla_decode_perf[mla_decode_b8_t2048_tok131072_p64]
 mla/test_mla.py::test_mla_decode_perf[mla_decode_b32_t8192_tok65536_p64]
 mla/test_mla.py::test_mla_decode_perf[mla_decode_b128_t4096_tok65536_p64]

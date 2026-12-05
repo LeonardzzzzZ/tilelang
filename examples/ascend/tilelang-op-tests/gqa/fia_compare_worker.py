@@ -35,10 +35,11 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
-TL_WARMUP = 30
-TL_REPEAT = 20
-FIA_WARMUP = 10
+TL_WARMUP = 10    # 与主测试 test_gqa.py perf 口径一致 (10w/50r), [perf][tilelang]
+TL_REPEAT = 50    # 数字可与主测试 perf 直接对齐
+FIA_WARMUP = 10   # 上游 compare_gqa_fia.py 口径 (FIA 侧)
 FIA_REPEAT = 20
+TL_BACKEND = None  # None = 跟随 GQA_BENCH_BACKEND (默认 msprof_detail, 与主测试一致)
 
 
 def error_metrics(torch, actual, expected, atol, rtol):
@@ -159,12 +160,14 @@ def main(argv=None):
                                v.view(1, s2, 1, d), scale=scale),
         }
         timings = {name: [] for name in calls}
+        tl_backend = TL_BACKEND or os.environ.get("GQA_BENCH_BACKEND", "msprof_detail")
         for r in range(args.rounds):
             order = ("tilelang", "fia") if r % 2 == 0 else ("fia", "tilelang")
             for name in order:
                 w = TL_WARMUP if name == "tilelang" else FIA_WARMUP
                 n = TL_REPEAT if name == "tilelang" else FIA_REPEAT
-                prof = do_bench(calls[name], backend="msprof", _n_warmup=w, _n_repeat=n)
+                bench_backend = tl_backend if name == "tilelang" else "msprof"
+                prof = do_bench(calls[name], backend=bench_backend, _n_warmup=w, _n_repeat=n)
                 us = (float(prof.dur_ns) / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
                 timings[name].append(us)
 

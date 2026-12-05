@@ -294,7 +294,7 @@ def test_mla_prefill_perf_vs_ops(cfg, npu_device):
 # (ops 侧反量化预处理计入时间, 用户口径)
 # ---------------------------------------------------------------------------
 
-def _make_decode_inputs(batch, index_width, tokens, page_size, device, seed=20260808):
+def _make_decode_inputs(batch, index_width, tokens, page_size, device, seed=88888888):
     """生成规格输入 (tilelang 侧直接消费 FP8 cache, ops 侧计时内反量化).
 
     返回 (q_d, cache_u8, idx_d): q [B,1,64,512] BF16 与 indices [B,1,T]
