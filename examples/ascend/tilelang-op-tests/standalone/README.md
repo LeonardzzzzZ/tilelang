@@ -340,10 +340,11 @@ nd2nz/padded_nz/SS `_publish_to_cube` 同款), **勿显式关 auto_schedule**
 构造是双维同时减半 (48,64)→(24,32) 触发 "Cannot infer"; ④ L0C→UB 硬件路径
 要求秩 >=2、N 切分要求完整 N 是 32 的倍数、静态完整维必须为偶; ⑤ L0C dtype
 检查仅 src scope 为 shared.l0c 时触发 (dav-950 fixpipe 无量化前转换);
-⑥ **实测 UB→L1 软件 dual copy 触发 #4054** (布局推断走
+⑥ **实测 UB→L1 软件 dual copy 曾触发 #4054** (布局推断走
 InferSIMTLayout→GetVectorizeSize→Target::Current, target.cc:219; 其余路径走
-MTE/DMA 不受影响)。**保持裸 lower 不加 workaround (与 l1 同策略)**:
-`path_ub_l1_m` 预期 FAIL 留作 #4054 复现, 上游 #4055 合入后直接复跑即应转绿;
+MTE/DMA 不受影响)。**上游修复已合入 (2026-12-04 确认)**, 本文件全程保持
+裸 lower 从未加过 workaround, path_ub_l1_m 复跑即应转绿。顺带修正:
+ub_l1 消费链**不再走 L1→GM 直拷 (当前版本不支持)**, 改 L1→UB→GM 两跳;
 runtime 走 lower_with_context 自带上下文不受影响。
 
 ## l0alloc/test_fill_general.py

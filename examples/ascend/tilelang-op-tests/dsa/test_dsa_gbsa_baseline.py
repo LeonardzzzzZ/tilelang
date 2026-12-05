@@ -305,7 +305,7 @@ def _perf_compare_and_report(tl_fn, gbsa_call, backend, batch_size, seq_len, kv_
             f"tilelang DSA 未优于 GBSA 基准: GBSA/TileLang = {ratio:.2f}x (<= 1.0), "
             f"shape: B={batch_size}, sq={seq_len}, T={kv_len}"
         )
-    return tl_ms, gbsa_ms, ratio
+    return tl_us, gbsa_us, ratio
 
 
 # ---------------------------------------------------------------------------

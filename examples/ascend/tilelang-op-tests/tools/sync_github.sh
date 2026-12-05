@@ -22,7 +22,7 @@
 set -euo pipefail
 
 SUITE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GH_WORKTREE="${GH_WORKTREE:-/c/Users/$USER/AppData/Local/Temp/opencode/gh_submit/tilelang}"
+GH_WORKTREE="${GH_WORKTREE:-/c/Users/${USER:-wangfeng}/AppData/Local/Temp/opencode/gh_submit/tilelang}"
 GH_BRANCH="${GH_BRANCH:-tilelang-op-tests}"
 FORCE_FLAG=""
 if [ "${1:-}" = "--force" ]; then FORCE_FLAG="--force"; fi

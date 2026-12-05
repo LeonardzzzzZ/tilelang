@@ -25,15 +25,16 @@ L0C→UB（硬件双目标）、GM→UB / UB→GM / UB→L1（软件 per-AIV 拷
 运行正确性：GM→UB→GM 往返数据不变；GEMM 写满 L0C → dual_copy L0C→UB →
 UB→GM 写回，等于 GEMM 参考。
 
-上游 #4054 备注（TargetContext）
--------------------------------
-实测：**UB→L1 软件 dual copy 触发 #4054**（path_ub_l1_m：布局推断走
+上游 #4054（已解决，2026-12-04 确认）
+------------------------------------
+实测（2026-11-26）：UB→L1 软件 dual copy 曾触发 #4054（布局推断走
 InferSIMTLayout→GetVectorizeSize→Target::Current()，target.cc:219）——其余
-路径 GM→UB/UB→GM/L0C→UB 走 MTE/DMA 不经 SIMT 规划器不受影响。本文件**保持
-裸 lower，不加 workaround**（与 l1 同策略）：path_ub_l1_m 预期 FAIL 留作 #4054
-复现；上游 #4055 合入后直接复跑即应转绿（需要临时绕过时，给 lower 包
-``with tvm.target.Target("ascend"):`` 即可，l1 已实测有效）。runtime 走
-lower_with_context 自带上下文不受影响。
+路径 GM→UB/UB→GM/L0C→UB 走 MTE/DMA 不经 SIMT 规划器不受影响。**上游修复
+已合入**，本文件保持裸 lower，path_ub_l1_m 复跑即应转绿（期间从未加过
+workaround，与 l1 同策略）。
+顺带修正：ub_l1 消费链**不再走 L1→GM 直拷（当前版本不支持）**，改为
+L1→UB→GM 两跳（见 _ir_kernel ub_l1 分支）。runtime 走 lower_with_context
+自带上下文不受影响。
 
 运行方式（独立执行，不进入仓库回归清单 testcases.txt）
 --------
@@ -199,9 +200,11 @@ def _ir_kernel(case):
             with T.MixedKernel(1):
                 cube = T.alloc_l1(full, dt)
                 s = T.alloc_shared(half, dt)
+                s_full = T.alloc_shared(full, dt)   # L1→UB→GM 中转
                 T.copy(A, s)
                 T.dual_copy(s, cube)
-                T.copy(cube, C)   # L1→GM 消费（Cube 侧锚）
+                T.copy(cube, s_full)   # L1→UB（L1→GM 直拷当前版本不支持）
+                T.copy(s_full, C)      # UB→GM
 
     return kernel
 
@@ -300,9 +303,8 @@ def _l0c_gemm_kernel(m, n, k, dtype="float16"):
 @pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
 def test_dual_copy_general(case):
     if case.kind == "ir":
-        # 保持裸 lower（不加 TargetContext workaround，与 l1 同策略）：
-        # path_ub_l1_m 是 #4054 的已知触发，预期 FAIL 留作复现，上游 #4055
-        # 合入后直接复跑即应转绿。
+        # 保持裸 lower（期间从未加过 workaround）：path_ub_l1_m 曾是 #4054
+        # 的已知触发，上游修复已合入（2026-12-04），复跑即应转绿。
         src = tilelang.lower(_ir_kernel(case), target="ascend").kernel_source
         assert src, f"{case.id}: lower 未产出源码"
 
