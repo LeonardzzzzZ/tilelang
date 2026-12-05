@@ -734,6 +734,13 @@ DSA_CASES = [
     dict(batch_size=1, seq_len=3, kv_len=257, num_blocks=28),
     # -- README 性能参考 shape --
     dict(batch_size=1, seq_len=448, kv_len=4096, perf=True),
+    # -- GBSA 基准镜像 (默认调度, num_blocks 自动 = min(核数, 任务数)):
+    #    与 dsa/test_dsa_gbsa_baseline.py 的 tilelang 侧配置完全一致,
+    #    perf 数字可与 baseline 的 [perf][tilelang] 直接对齐; 上面的
+    #    nb8/nb16/hpt2 点是 fork README 的显式口径, 保留作历史复现 --
+    dict(batch_size=1, seq_len=16, kv_len=2048, perf=True),
+    dict(batch_size=2, seq_len=32, kv_len=512, perf=True),
+    dict(batch_size=1, seq_len=17, kv_len=2049, perf=True),
 ]
 
 

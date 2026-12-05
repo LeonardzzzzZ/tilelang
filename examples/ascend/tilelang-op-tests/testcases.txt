@@ -1,7 +1,7 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-12-01 16:25:21
-# 用例总数: 301
-#   dsa/test_dsa.py: 23
+# 生成时间: 2026-12-05 10:43:32
+# 用例总数: 307
+#   dsa/test_dsa.py: 29
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
 #   gqa/test_gqa.py: 18
@@ -40,6 +40,9 @@ dsa/test_dsa.py::test_dsa_correctness[dsa_b1_sq17_t2049_hpt2]
 dsa/test_dsa.py::test_dsa_correctness[dsa_b1_sq1_t257_hpt64]
 dsa/test_dsa.py::test_dsa_correctness[dsa_b1_sq3_t257_nb28]
 dsa/test_dsa.py::test_dsa_correctness[dsa_b1_sq448_t4096]
+dsa/test_dsa.py::test_dsa_correctness[dsa_b1_sq16_t2048]
+dsa/test_dsa.py::test_dsa_correctness[dsa_b2_sq32_t512]
+dsa/test_dsa.py::test_dsa_correctness[dsa_b1_sq17_t2049]
 dsa/test_dsa.py::test_both_halves_of_a_tile_contribute
 dsa/test_dsa.py::test_vector_mask_flags[256]
 dsa/test_dsa.py::test_vector_mask_flags[2048]
@@ -48,6 +51,9 @@ dsa/test_dsa.py::test_dsa_perf[dsa_b1_sq16_t2048_nb8]
 dsa/test_dsa.py::test_dsa_perf[dsa_b2_sq32_t512_nb16]
 dsa/test_dsa.py::test_dsa_perf[dsa_b1_sq17_t2049_hpt2]
 dsa/test_dsa.py::test_dsa_perf[dsa_b1_sq448_t4096]
+dsa/test_dsa.py::test_dsa_perf[dsa_b1_sq16_t2048]
+dsa/test_dsa.py::test_dsa_perf[dsa_b2_sq32_t512]
+dsa/test_dsa.py::test_dsa_perf[dsa_b1_sq17_t2049]
 dsa/test_dsa_gbsa_baseline.py::test_dsa_perf_vs_gbsa[gbsa_b1_sq16_t2048]
 dsa/test_dsa_gbsa_baseline.py::test_dsa_perf_vs_gbsa[gbsa_b2_sq32_t512]
 dsa/test_dsa_gbsa_baseline.py::test_dsa_perf_vs_gbsa[gbsa_b1_sq17_t2049]
