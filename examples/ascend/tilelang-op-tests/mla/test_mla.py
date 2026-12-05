@@ -472,9 +472,9 @@ def test_mla_prefill_perf(cfg, npu_device):
     kv = torch.randn(cfg["kv_len"], 1, HEAD_DIM, generator=g, dtype=torch.bfloat16)
     indices = torch.randint(0, cfg["kv_len"], (cfg["seq_len"], 1, cfg["index_width"]), generator=g, dtype=torch.int32)
     q, kv, indices = (tensor.to(npu_device) for tensor in (q, kv, indices))
-    attn_sink = make_sink(enabled=cfg.get("sink"))
-    if attn_sink is not None:
-        attn_sink = attn_sink.to(npu_device)
+    # perf 口径统一带 sink (baseline 的 ops 侧强制 sinks 必传, tilelang 侧镜像
+    # 同款 sink —— sink 只影响 softmax 分母一项, 但为数字严格对齐统一启用)
+    attn_sink = make_sink(enabled=True).to(npu_device)
     flash_mla_sparse_fwd(q, kv, indices, SM_SCALE, attn_sink=attn_sink)
     torch.npu.synchronize()
 
@@ -491,10 +491,9 @@ def test_mla_prefill_perf(cfg, npu_device):
 def test_mla_decode_perf(cfg, npu_device):
     """Decode 性能: tilelang 耗时 (us, 3 位小数) + useful TFLOPS."""
     q, cache, indices, _ = make_decode_inputs(cfg["batch"], cfg["index_width"], tokens=cfg["tokens"], page_size=cfg["page_size"])
-    attn_sink = make_sink(enabled=cfg.get("sink"))
     q, cache, indices = (tensor.to(npu_device) for tensor in (q, cache, indices))
-    if attn_sink is not None:
-        attn_sink = attn_sink.to(npu_device)
+    # perf 口径统一带 sink (baseline 的 ops 侧强制 sinks 必传, 镜像同款)
+    attn_sink = make_sink(enabled=True).to(npu_device)
     cache = cache.view(_CACHE_DTYPE_MAP[cfg.get("cache_dtype", "uint8")])
     metadata, _ = get_mla_metadata()
     flash_mla_with_kvcache(q, cache, None, None, HEAD_DIM, metadata, indices=indices, attn_sink=attn_sink)

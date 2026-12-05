@@ -92,9 +92,12 @@ def _load_flash_attn():
     raise ImportError("flash_attn / flash_attn_metadata 未找到 (需安装 cann_ops_transformer 或 cann_ops_transformer_custom)")
 
 
-def _bench_us(fn, warmup, repeat, backend="msprof"):
+def _bench_us(fn, warmup, repeat):
     from tilelang.profiler import do_bench
 
+    # backend 与主测试 test_mha.py perf 同源 (默认 msprof_detail), 双侧一致,
+    # 保证 baseline 的 [perf][tilelang] 与主测试 perf 数字一致
+    backend = os.environ.get("MHA_BENCH_BACKEND", "msprof_detail")
     ms = float(do_bench(
         fn, _n_warmup=warmup, _n_repeat=repeat, backend=backend,
         device=torch.device("npu"), early_stop_baseline=None,
