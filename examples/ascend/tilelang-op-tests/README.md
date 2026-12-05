@@ -93,7 +93,7 @@ PYTHON=/path/to/python bash run_tests.sh            # 指定解释器 (conda/ven
 | `testcases.txt` | **可编辑执行清单**(首次运行自动从仓库内置清单复制到脚本目录;之后自由增删) |
 | `logs/<时间戳>/NNN_<用例>.log` | 逐用例执行日志 |
 | `results/<时间戳>/raw_results.tsv` | 原始记录(nodeid/退出码/耗时/日志路径) |
-| `results/<时间戳>/summary.csv` | **明细表格**(Excel 直接打开):用例名称/算子名称/shape/精度测试结果/tilelang耗时(us)/性能测试数据 |
+| `results/<时间戳>/summary.csv` | **明细表格**(Excel 直接打开):用例名称/算子名称/kernel_name/shape/精度测试结果/tilelang耗时(us)/性能测试数据 |
 | `results/<时间戳>/summary.md` | 同内容的 Markdown 表格 |
 
 **用例清单的增删维护**(核心机制):
