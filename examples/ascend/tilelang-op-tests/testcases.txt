@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-12-05 15:56:11
-# 用例总数: 318
+# 生成时间: 2026-12-05 18:20:56
+# 用例总数: 320
 #   dsa/test_dsa.py: 29
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
@@ -11,6 +11,7 @@
 #   mha/test_mha.py: 28
 #   mha/test_mha_baseline.py: 8
 #   mhc/test_mhc.py: 60
+#   mhc/test_mhc_baseline.py: 2
 #   mixed_triton_tilelang/test_mixed_deployment.py: 7
 #   mla/test_mla.py: 40
 #   mla/test_mla_baseline.py: 10
@@ -239,6 +240,8 @@ mhc/test_mhc.py::test_post_invalid_device_inputs_are_rejected[device]
 mhc/test_mhc.py::test_pre_outputs_feed_post_on_the_same_stream
 mhc/test_mhc.py::test_mhc_pre_perf[pre_h4096_n8192]
 mhc/test_mhc.py::test_mhc_post_perf[post_h4096_b4096]
+mhc/test_mhc_baseline.py::test_mhc_pre_perf_vs_ops[pre_h4096_n8192]
+mhc/test_mhc_baseline.py::test_mhc_post_perf_vs_ops[post_h4096_b4096]
 mixed_triton_tilelang/test_mixed_deployment.py::test_env_info
 mixed_triton_tilelang/test_mixed_deployment.py::test_same_process_import_order
 mixed_triton_tilelang/test_mixed_deployment.py::test_same_process_tilelang_then_triton

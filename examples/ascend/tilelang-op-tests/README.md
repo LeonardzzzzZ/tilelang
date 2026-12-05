@@ -409,6 +409,8 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | GQA | `gqa/test_gqa_baseline.py` | ops-transformer `fused_infer_attention_score` 构建的 **FIA V5**(`aclnnFusedInferAttentionScoreV5`) | ✅ 需已安装 FIA vendor,缺失优雅 skip(6 条用例) |
 | KDA | `kda/test_kda_baseline.py` | `cann_ops_transformer.ops.chunk_kda_fwd` | ✅ 可用(11 条用例, 规格网格代表点) |
 | QSA | `qsa/test_qsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(12 条用例, requests 规格点) |
+| DSA | `dsa/test_dsa_gbsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(4+4 条用例) |
+| mHC | `mhc/test_mhc_baseline.py` | ops-transformer **experimental/mhc**(`mhc_pre_ext`/`mhc_post_ext`/`mhc_res_ext`) | ⚠️ 需编译安装 vendor(2 条用例) |
 | MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` (AscendC SparseFlashMla) | ✅ 可用(10 条用例: prefill 5 + decode 5, 不支持平台优雅 skip) |
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、H=1、同 seed 同输入、
@@ -446,6 +448,12 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
   主测试 perf 表中都有 `perf=True` 镜像,标注"基准镜像"):baseline 因依赖缺失
   skip 时,主测试 perf 仍能给出这些 shape 的 tilelang 单侧耗时;汇总表中同一
   shape 的 tilelang 耗时列与 ratio 列可直接对齐
+- mHC 基准(实验性):对标 ops-transformer **experimental/mhc** 的三个独立算子
+  (`mhc_pre_ext` / `mhc_post_ext` / `mhc_res_ext`,需按 experimental/mhc README
+  cmake + setup.py 编译安装 vendor):Pre 对标 `mhc_pre`(N 归 1 加权求和)、
+  Post 对标 `mhc_res`(N×N 矩阵混合);由于 tilelang mHC 是一次 launch 完成完整
+  计算(Pre 含投影/RMS/系数、Post 含广播+矩阵混合),ops 侧是简单 einsum 算子,
+  数学不完全同构——性能对比以"同 shape 等效元素量"为口径;不可用时优雅 skip
 
 ### GBSA 性能基准(dsa/test_dsa_gbsa_baseline.py)
 
