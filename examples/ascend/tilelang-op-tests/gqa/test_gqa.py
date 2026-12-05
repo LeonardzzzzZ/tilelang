@@ -1,11 +1,19 @@
 # -*- coding: utf-8 -*-
 """GQA (Grouped-Query Attention) 算子 pytest 测试脚本 (自包含, 不依赖原测试工程).
 
-来源参考 (tilelang-asc 仓库, commit 77ced9c):
+来源参考 (tilelang-asc 仓库, commit 7098a68):
     - kernel 实现:   examples/ascend/flash_attention/core.py   (flash_attention_fwd)
     - 封装与参考实现: examples/ascend/flash_attention/example_gqa.py
     - 正确性用例:    examples/ascend/flash_attention/test_gqa.py
-    仓库地址: https://github.com/HelloWorld07-7/tilelang-asc/tree/77ced9c5889e1ff4b22d1f19cb77a2829195c53b/examples/ascend/flash_attention/
+    仓库地址: https://github.com/HelloWorld07-7/tilelang-asc/tree/7098a6879910c93970ea5150ecd023d53b926049/examples/ascend/flash_attention/
+
+kernel 更新记录:
+    2026-12-05 从 tilelang-asc commit 7098a68 同步:
+    QK GEMM 改为 DN 朝向 (K 流过 L0A, Q 驻留 L0B, L0C 产出 [key, query]),
+    softmax 归约从水平 lane 缩减改为 per-lane 垂直四链累加,
+    概率按 key-major NZ 打包、PV GEMM 经转置 L1->L0A 载入恢复 query-major 输出;
+    接口签名 (q_len/kv_len/head_dim/out_dtype/softmax_scale/num_blocks/...) 不变,
+    测试契约不变, 仅 kernel 内部数据流重组。
 
 说明
     Q / O 使用展平布局 [S1 * G, D], K / V 为所有 query group 共享 [S2, D]。
@@ -92,12 +100,14 @@ def flash_attention_fwd(
     manual_schedule=False,
     return_lse=False,
 ):
-    """Keep each Q tile in its own L0A buffer for the complete KV loop.
+    """Keep Q resident in L0B and stream K through L0A for the KV loop.
 
-    Q is loaded from L1 to qk_a_l0 once per query tile. The KV loop only
-    reads that buffer; PV continues to use the separate pv_a_l0 allocation.
-    Both GEMMs and their L0C-to-UB drains use paired UnitFlag control 3.
-    Shapes, tile sizes, arithmetic and launch geometry match the original.
+    The QK GEMM produces ``[key, query]`` scores, so each AIV owns all keys of
+    its query half and the softmax reductions are per-lane vertical chains.
+    Probabilities are packed key-major and the PV GEMM consumes them through a
+    transposed L1->L0A load. Tile sizes, launch geometry, the three-stage
+    pipeline, paired UnitFlag control 3 and FP32 output accumulation match the
+    previous kernel.
     """
     tiling = tiling or FwdTiling()
 
@@ -119,7 +129,9 @@ def flash_attention_fwd(
     # rather than advertise flexibility the code does not have.
     assert head_dim == 128, "The SIMD packing path requires head_dim == 128."
     assert BR % 2 == 0
+    assert ROWS == VL, "The DN softmax maps one SIMD lane to one query; block_q must be 128."
     assert BC == 2 * VL
+    assert BC % 4 == 0, "The DN softmax uses four independent accumulation chains."
     assert q_len % BR == 0
     assert kv_len % BC == 0
 
@@ -138,8 +150,10 @@ def flash_attention_fwd(
 
     @T.macro
     def qk(kv, K, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub):
+        # K x Q^T: K streams through L0A, Q stays resident in L0B, and the
+        # accumulator is [key, query]. Each AIV keeps all keys of its query half.
         T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared[0:BC, 0:D])
-        T.copy(K_shared[0:BC, 0:D], qk_b_l0)
+        T.copy(K_shared[0:BC, 0:D], qk_a_l0)
         T.gemm(
             qk_a_l0,
             qk_b_l0,
@@ -148,111 +162,140 @@ def flash_attention_fwd(
             clear_accum=True,
             unit_flag_ctrl=3,
         )
-        T.dual_copy(qk_acc_l0c, S_ub[0:ROWS, 0:BC], unit_flag_ctrl=3)
+        T.dual_copy(qk_acc_l0c, S_ub, unit_flag_ctrl=3)
 
     @T.macro
-    def softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub):
+    def softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, row_sum_ub):
         with T.SimdVF(latency=735):
             softmax_full = S.pset(32, "PAT_ALL")
-            softmax_one = S.pset(32, "PAT_VL1")
-            softmax_b16 = S.pset(16, "PAT_VL128")
+            softmax_b16 = S.pset(16, "PAT_VL64")
             dst_nz_ptr = S.make_ubuf_ptr(
-                T.access_ptr(P_nz_ub[0, 0], "w", ROWS + 1, BC),
-                "bfloat16",
+                T.access_ptr(P_nz_ub[0, 0], "w", BC + 1, ROWS),
+                dtype,
             )
 
             old_m_reg = S.vld(m_ub[0], "NORM")
 
-            for r in range(0, ROWS, 2):
-                # A positive scale preserves ordering; scale the row maxima once.
-                # This is a compile-time choice, retaining the old path otherwise.
-                s00 = S.vld(S_ub[r, 0], "NORM") if SCALE_AFTER_MAX else S.vmuls(S.vld(S_ub[r, 0], "NORM"), T.float32(scale), softmax_full)
-                s01 = S.vld(S_ub[r, VL], "NORM") if SCALE_AFTER_MAX else S.vmuls(S.vld(S_ub[r, VL], "NORM"), T.float32(scale), softmax_full)
-                s10 = (
-                    S.vld(S_ub[r + 1, 0], "NORM")
-                    if SCALE_AFTER_MAX
-                    else S.vmuls(S.vld(S_ub[r + 1, 0], "NORM"), T.float32(scale), softmax_full)
-                )
-                s11 = (
-                    S.vld(S_ub[r + 1, VL], "NORM")
-                    if SCALE_AFTER_MAX
-                    else S.vmuls(S.vld(S_ub[r + 1, VL], "NORM"), T.float32(scale), softmax_full)
-                )
+            # Pass 1: row maxima over the key axis. Lanes index queries, so the
+            # reduction is a vertical max with four independent chains instead
+            # of a horizontal lane reduction per key row.
+            max0 = S.alloc_var(accum_dtype)
+            max1 = S.alloc_var(accum_dtype)
+            max2 = S.alloc_var(accum_dtype)
+            max3 = S.alloc_var(accum_dtype)
+            max0 = S.vdup(-T.infinity(accum_dtype), accum_dtype, softmax_full)
+            max1 = S.vdup(-T.infinity(accum_dtype), accum_dtype, softmax_full)
+            max2 = S.vdup(-T.infinity(accum_dtype), accum_dtype, softmax_full)
+            max3 = S.vdup(-T.infinity(accum_dtype), accum_dtype, softmax_full)
+            for k in range(0, BC, 4):
+                s0 = S.vld(S_ub[k, 0], "NORM")
+                s1 = S.vld(S_ub[k + 1, 0], "NORM")
+                s2 = S.vld(S_ub[k + 2, 0], "NORM")
+                s3 = S.vld(S_ub[k + 3, 0], "NORM")
+                if not SCALE_AFTER_MAX:
+                    s0 = S.vmuls(s0, T.float32(scale), softmax_full)
+                    s1 = S.vmuls(s1, T.float32(scale), softmax_full)
+                    s2 = S.vmuls(s2, T.float32(scale), softmax_full)
+                    s3 = S.vmuls(s3, T.float32(scale), softmax_full)
+                max0 = S.vmax(max0, s0, softmax_full)
+                max1 = S.vmax(max1, s1, softmax_full)
+                max2 = S.vmax(max2, s2, softmax_full)
+                max3 = S.vmax(max3, s3, softmax_full)
 
-                max0 = S.vcmax(S.vmax(s00, s01, softmax_full), softmax_full)
-                max1 = S.vcmax(S.vmax(s10, s11, softmax_full), softmax_full)
-                S.vsts(m_ub[r], max0, softmax_one, "ONEPT_B32")
-                S.vsts(m_ub[r + 1], max1, softmax_one, "ONEPT_B32")
-
-            S.mem_bar("VST_VLD")
-            block_max_scaled = (
-                S.vmuls(S.vld(m_ub[0], "NORM"), T.float32(scale), softmax_full) if SCALE_AFTER_MAX else S.vld(m_ub[0], "NORM")
+            block_max = S.vmax(
+                S.vmax(max0, max1, softmax_full),
+                S.vmax(max2, max3, softmax_full),
+                softmax_full,
             )
-            merged_max = S.vmax(block_max_scaled, old_m_reg, softmax_full)
+            # A positive scale preserves ordering; scale the block max once.
+            if SCALE_AFTER_MAX:
+                block_max = S.vmuls(block_max, T.float32(scale), softmax_full)
+            merged_max = S.vmax(block_max, old_m_reg, softmax_full)
             S.vsts(m_ub[0], merged_max, softmax_full, "NORM_B32")
-            S.mem_bar("VST_VLD")
 
-            for r in range(0, ROWS, 2):
-                max0 = S.vld(m_ub[r], "BRC_B32")
-                max1 = S.vld(m_ub[r + 1], "BRC_B32")
-                p00, p01 = S.vld2(S_ub[r, 0], "DINTLV_B32")
-                p10, p11 = S.vld2(S_ub[r + 1, 0], "DINTLV_B32")
-                # Recompute scaling instead of writing scaled scores back to UB.
-                e00 = S.vexpdif(S.vmuls(p00, T.float32(scale), softmax_full), max0, softmax_full)
-                e10 = S.vexpdif(S.vmuls(p10, T.float32(scale), softmax_full), max1, softmax_full)
-                e01 = S.vexpdif(S.vmuls(p01, T.float32(scale), softmax_full), max0, softmax_full)
-                e11 = S.vexpdif(S.vmuls(p11, T.float32(scale), softmax_full), max1, softmax_full)
-                row_sum0 = S.vcadd(S.vadd(e00, e01, softmax_full), softmax_full)
-                row_sum1 = S.vcadd(S.vadd(e10, e11, softmax_full), softmax_full)
-                S.vsts(row_sum_ub[r], row_sum0, softmax_one, "ONEPT_B32")
-                S.vsts(row_sum_ub[r + 1], row_sum1, softmax_one, "ONEPT_B32")
+            # Pass 2: exp, denominator accumulation and key-major BF16 packing.
+            # Each row is one dense 64-query BF16 block set, written straight
+            # into compact NZ so the panel join is a plain block copy.
+            sum0 = S.alloc_var(accum_dtype)
+            sum1 = S.alloc_var(accum_dtype)
+            sum2 = S.alloc_var(accum_dtype)
+            sum3 = S.alloc_var(accum_dtype)
+            sum0 = S.vdup(T.float32(0.0), accum_dtype, softmax_full)
+            sum1 = S.vdup(T.float32(0.0), accum_dtype, softmax_full)
+            sum2 = S.vdup(T.float32(0.0), accum_dtype, softmax_full)
+            sum3 = S.vdup(T.float32(0.0), accum_dtype, softmax_full)
+            for k in range(0, BC, 4):
+                e0 = S.vexpdif(S.vmuls(S.vld(S_ub[k, 0], "NORM"), T.float32(scale), softmax_full), merged_max, softmax_full)
+                e1 = S.vexpdif(S.vmuls(S.vld(S_ub[k + 1, 0], "NORM"), T.float32(scale), softmax_full), merged_max, softmax_full)
+                e2 = S.vexpdif(S.vmuls(S.vld(S_ub[k + 2, 0], "NORM"), T.float32(scale), softmax_full), merged_max, softmax_full)
+                e3 = S.vexpdif(S.vmuls(S.vld(S_ub[k + 3, 0], "NORM"), T.float32(scale), softmax_full), merged_max, softmax_full)
+                sum0 = S.vadd(sum0, e0, softmax_full)
+                sum1 = S.vadd(sum1, e1, softmax_full)
+                sum2 = S.vadd(sum2, e2, softmax_full)
+                sum3 = S.vadd(sum3, e3, softmax_full)
 
-                even_bf16_0 = S.vcvt(e00, "bfloat16", softmax_full, sat=False, part=0)
-                even_bf16_1 = S.vcvt(e10, "bfloat16", softmax_full, sat=False, part=0)
-                odd_bf16_0 = S.vcvt(e01, "bfloat16", softmax_full, sat=False, part=1)
-                odd_bf16_1 = S.vcvt(e11, "bfloat16", softmax_full, sat=False, part=1)
-                merged_bits0 = S.vor(
-                    T.reinterpret(even_bf16_0, "uint16x128"),
-                    T.reinterpret(odd_bf16_0, "uint16x128"),
-                    softmax_b16,
-                )
-                merged_bits1 = S.vor(
-                    T.reinterpret(even_bf16_1, "uint16x128"),
-                    T.reinterpret(odd_bf16_1, "uint16x128"),
-                    softmax_b16,
-                )
+                even_bf16_0 = S.vcvt(e0, dtype, softmax_full, sat=False, part=0)
+                packed0 = S.vpack(T.reinterpret(even_bf16_0, "uint32x64"), 0)
                 dst_nz_ptr = S.vsstb(
-                    T.reinterpret(merged_bits0, "bfloat16x128"),
+                    T.reinterpret(packed0, "bfloat16x128"),
                     dst_nz_ptr,
-                    T.int32(((ROWS + 1) << 16) | 1),
+                    T.int32(((BC + 1) << 16) | 1),
                     softmax_b16,
                     update=True,
                 )
+                even_bf16_1 = S.vcvt(e1, dtype, softmax_full, sat=False, part=0)
+                packed1 = S.vpack(T.reinterpret(even_bf16_1, "uint32x64"), 0)
                 dst_nz_ptr = S.vsstb(
-                    T.reinterpret(merged_bits1, "bfloat16x128"),
+                    T.reinterpret(packed1, "bfloat16x128"),
                     dst_nz_ptr,
-                    T.int32(((ROWS + 1) << 16) | 1),
+                    T.int32(((BC + 1) << 16) | 1),
+                    softmax_b16,
+                    update=True,
+                )
+                even_bf16_2 = S.vcvt(e2, dtype, softmax_full, sat=False, part=0)
+                packed2 = S.vpack(T.reinterpret(even_bf16_2, "uint32x64"), 0)
+                dst_nz_ptr = S.vsstb(
+                    T.reinterpret(packed2, "bfloat16x128"),
+                    dst_nz_ptr,
+                    T.int32(((BC + 1) << 16) | 1),
+                    softmax_b16,
+                    update=True,
+                )
+                even_bf16_3 = S.vcvt(e3, dtype, softmax_full, sat=False, part=0)
+                packed3 = S.vpack(T.reinterpret(even_bf16_3, "uint32x64"), 0)
+                dst_nz_ptr = S.vsstb(
+                    T.reinterpret(packed3, "bfloat16x128"),
+                    dst_nz_ptr,
+                    T.int32(((BC + 1) << 16) | 1),
                     softmax_b16,
                     update=True,
                 )
 
-            S.mem_bar("VST_VLD")
+            row_sum = S.vadd(
+                S.vadd(sum0, sum1, softmax_full),
+                S.vadd(sum2, sum3, softmax_full),
+                softmax_full,
+            )
             alpha_reg = S.vexpdif(old_m_reg, merged_max, softmax_full)
             S.vsts(alpha_ub[0], alpha_reg, softmax_full, "NORM_B32")
             # Keep the online denominator update in one FP32 fused multiply-add.
             l_updated = S.alloc_var(accum_dtype)
             l_updated = S.vld(l_ub[0], "NORM")
-            S.vmadd(l_updated, alpha_reg, S.vld(row_sum_ub[0], "NORM"), softmax_full)
+            S.vmadd(l_updated, alpha_reg, row_sum, softmax_full)
             S.vsts(l_ub[0], l_updated, softmax_full, "NORM_B32")
 
     @T.macro
     def pack_p(P_nz_ub, P_shared):
-        T.dual_copy(P_nz_ub[0:ROWS, 0:BC], P_shared[0:BR, 0:BC])
+        # N-split join: each AIV contributes its query panel, contiguous in the
+        # destination NZ C0 groups, so this stays a block copy.
+        T.dual_copy(P_nz_ub[0:BC, 0:ROWS], P_shared[0:BC, 0:BR])
 
     @T.macro
     def pv(kv, V, P_shared, V_shared, pv_a_l0, pv_b_l0, pv_acc_l0c, O_tmp_ub):
         T.copy(V[kv * BC : (kv + 1) * BC, 0:D], V_shared[0:D, 0:BC], transpose=True)
-        T.copy(P_shared[0:BR, 0:BC], pv_a_l0)
+        # Transpose P back to query-major on the L1->L0A load; the Cube's
+        # transposed read removes the need for a SIMD transpose.
+        T.copy(P_shared[0:BC, 0:BR], pv_a_l0, transpose=True)
         T.copy(V_shared[0:D, 0:BC], pv_b_l0)
         T.gemm(
             pv_a_l0,
@@ -298,11 +341,10 @@ def flash_attention_fwd(
         m_ub,
         l_ub,
         alpha_ub,
-        old_m_ub,
         row_sum_ub,
     ):
         qk(kv, K, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub)
-        softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub)
+        softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, row_sum_ub)
         pack_p(P_nz_ub, P_shared)
         pv(kv, V, P_shared, V_shared, pv_a_l0, pv_b_l0, pv_acc_l0c, O_tmp_ub)
         accumulate_output(O_tmp_ub, O_ub, alpha_ub)
@@ -328,7 +370,6 @@ def flash_attention_fwd(
         m_ub,
         l_ub,
         alpha_ub,
-        old_m_ub,
         row_sum_ub,
     ):
         # Fixed-stage solution under manual per-pipe source ordering. The
@@ -337,7 +378,7 @@ def flash_attention_fwd(
         with T.Stage(0):
             T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared[0:BC, 0:D])
         with T.Stage(1):
-            T.copy(K_shared[0:BC, 0:D], qk_b_l0)
+            T.copy(K_shared[0:BC, 0:D], qk_a_l0)
             T.gemm(
                 qk_a_l0,
                 qk_b_l0,
@@ -347,15 +388,15 @@ def flash_attention_fwd(
                 unit_flag_ctrl=3,
             )
         with T.Stage(3):
-            T.dual_copy(qk_acc_l0c, S_ub[0:ROWS, 0:BC], unit_flag_ctrl=3)
+            T.dual_copy(qk_acc_l0c, S_ub, unit_flag_ctrl=3)
         with T.Stage(5):
-            softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub)
+            softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, row_sum_ub)
         with T.Stage(6):
             pack_p(P_nz_ub, P_shared)
         with T.Stage(3):
             T.copy(V[kv * BC : (kv + 1) * BC, 0:D], V_shared[0:D, 0:BC], transpose=True)
         with T.Stage(6):
-            T.copy(P_shared[0:BR, 0:BC], pv_a_l0)
+            T.copy(P_shared[0:BC, 0:BR], pv_a_l0, transpose=True)
             T.copy(V_shared[0:D, 0:BC], pv_b_l0)
             T.gemm(
                 pv_a_l0,
@@ -438,29 +479,28 @@ def flash_attention_fwd(
                 Q_shared = T.alloc_l1((BR, D), dtype)
                 K_shared = T.alloc_l1((BC, D), dtype)
                 V_shared = T.alloc_l1((D, BC), dtype)
-                P_shared = T.alloc_l1((BR, BC), dtype)
+                P_shared = T.alloc_l1((BC, BR), dtype)
 
-                qk_a_l0 = T.alloc_l0a((BR, D), dtype)
-                qk_b_l0 = T.alloc_l0b((BC, D), dtype)
+                qk_a_l0 = T.alloc_l0a((BC, D), dtype)
+                qk_b_l0 = T.alloc_l0b((BR, D), dtype)
                 pv_a_l0 = T.alloc_l0a((BR, BC), dtype)
                 pv_b_l0 = T.alloc_l0b((D, BC), dtype)
-                qk_acc_l0c = T.alloc_l0c((BR, BC), accum_dtype)
+                qk_acc_l0c = T.alloc_l0c((BC, BR), accum_dtype)
                 pv_acc_l0c = T.alloc_l0c((BR, D), accum_dtype)
 
-                S_ub = T.alloc_shared((ROWS, BC), accum_dtype)
-                P_nz_ub = T.alloc_shared((ROWS + 1, BC), dtype)
+                S_ub = T.alloc_shared((BC, ROWS), accum_dtype)
+                P_nz_ub = T.alloc_shared((BC + 1, ROWS), dtype)
                 T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
                 O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
                 O_ub = T.alloc_shared((ROWS, D), accum_dtype)
                 m_ub = T.alloc_shared((ROWS,), accum_dtype)
                 l_ub = T.alloc_shared((ROWS,), accum_dtype)
                 alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
-                old_m_ub = T.alloc_shared((ROWS,), accum_dtype)
                 row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
                 T.annotate_buffer_versions(
                     {
                         # One Q slot stays live across all KV iterations.
-                        qk_a_l0: 1,
+                        qk_b_l0: 1,
                         K_shared: 3,
                         V_shared: 3,
                         qk_acc_l0c: 2,
@@ -475,8 +515,8 @@ def flash_attention_fwd(
                 for local_mt in T.serial(M_TILES_PER_BLOCK):
                     mt = bx * M_TILES_PER_BLOCK + local_mt
                     T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
-                    # Load Q into L0A once; qk() does not overwrite it in the KV loop.
-                    T.copy(Q_shared[0:BR, 0:D], qk_a_l0)
+                    # Load Q into L0B once; qk() only streams K through L0A.
+                    T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
 
                     init_m_l(m_ub, l_ub)
                     clear_O_ub(O_ub)
@@ -506,7 +546,6 @@ def flash_attention_fwd(
                             m_ub,
                             l_ub,
                             alpha_ub,
-                            old_m_ub,
                             row_sum_ub,
                         )
 
@@ -532,29 +571,28 @@ def flash_attention_fwd(
             Q_shared = T.alloc_l1((BR, D), dtype)
             K_shared = T.alloc_l1((BC, D), dtype)
             V_shared = T.alloc_l1((D, BC), dtype)
-            P_shared = T.alloc_l1((BR, BC), dtype)
+            P_shared = T.alloc_l1((BC, BR), dtype)
 
-            qk_a_l0 = T.alloc_l0a((BR, D), dtype)
-            qk_b_l0 = T.alloc_l0b((BC, D), dtype)
+            qk_a_l0 = T.alloc_l0a((BC, D), dtype)
+            qk_b_l0 = T.alloc_l0b((BR, D), dtype)
             pv_a_l0 = T.alloc_l0a((BR, BC), dtype)
             pv_b_l0 = T.alloc_l0b((D, BC), dtype)
-            qk_acc_l0c = T.alloc_l0c((BR, BC), accum_dtype)
+            qk_acc_l0c = T.alloc_l0c((BC, BR), accum_dtype)
             pv_acc_l0c = T.alloc_l0c((BR, D), accum_dtype)
 
-            S_ub = T.alloc_shared((ROWS, BC), accum_dtype)
-            P_nz_ub = T.alloc_shared((ROWS + 1, BC), dtype)
+            S_ub = T.alloc_shared((BC, ROWS), accum_dtype)
+            P_nz_ub = T.alloc_shared((BC + 1, ROWS), dtype)
             T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
             O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
             O_ub = T.alloc_shared((ROWS, D), accum_dtype)
             m_ub = T.alloc_shared((ROWS,), accum_dtype)
             l_ub = T.alloc_shared((ROWS,), accum_dtype)
             alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
-            old_m_ub = T.alloc_shared((ROWS,), accum_dtype)
             row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
             T.annotate_buffer_versions(
                 {
                     # One Q slot stays live across all KV iterations.
-                    qk_a_l0: 1,
+                    qk_b_l0: 1,
                     K_shared: 3,
                     V_shared: 3,
                     qk_acc_l0c: 2,
@@ -569,8 +607,8 @@ def flash_attention_fwd(
             for local_mt in T.serial(M_TILES_PER_BLOCK):
                 mt = bx * M_TILES_PER_BLOCK + local_mt
                 T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
-                # Load Q into L0A once; qk() does not overwrite it in the KV loop.
-                T.copy(Q_shared[0:BR, 0:D], qk_a_l0)
+                # Load Q into L0B once; qk() only streams K through L0A.
+                T.copy(Q_shared[0:BR, 0:D], qk_b_l0)
 
                 init_m_l(m_ub, l_ub)
                 clear_O_ub(O_ub)
@@ -600,7 +638,6 @@ def flash_attention_fwd(
                         m_ub,
                         l_ub,
                         alpha_ub,
-                        old_m_ub,
                         row_sum_ub,
                     )
 
@@ -612,12 +649,6 @@ def flash_attention_fwd(
                     finalize_fp32(mt, O, O_ub, l_ub)
 
     return main_with_lse
-
-
-# ---------------------------------------------------------------------------
-# 2. GQA 封装与 torch 参考实现
-#    复制自 example_gqa.py @ 77ced9c。
-# ---------------------------------------------------------------------------
 
 def gqa(
     S1=8192,
