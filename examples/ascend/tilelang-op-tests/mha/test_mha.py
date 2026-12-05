@@ -657,17 +657,18 @@ MHA_CASES = [
     dict(shapes=[(7168, 7168)], num_blocks=28, perf=True),  # M tiles=56, 每 block 2 tiles
     # -- 动态: fork test_mha 的 dynamic 用例 (q_len 含非对齐 4097, kv 须对齐) --
     dict(dynamic=True, shapes=[(4096, 128), (4097, 128), (4097, 256)]),
-    # -- 动态: 非对齐 sq + 双向非方阵 (sq<T 与 sq>T; flash_attn 基准镜像) --
-    dict(dynamic=True, shapes=[(4097, 4096), (8192, 16384), (16384, 8192)], perf=True),
-    # -- 动态: T 上界 64k (sq<T 长上下文) --
+    # -- 动态: 单 shape 独立用例 (每条 perf 输出一行, 汇总表逐点可对齐;
+    #    动态编译缓存键与 shape 无关, 拆分不增加编译次数) --
+    dict(dynamic=True, shapes=[(4097, 4096)], perf=True),        # 非对齐 sq
+    dict(dynamic=True, shapes=[(8192, 16384)], perf=True),       # sq<T 非方阵 (flash_attn 基准镜像)
+    dict(dynamic=True, shapes=[(16384, 8192)], perf=True),       # sq>T 非方阵
     dict(dynamic=True, shapes=[(4096, 65536)]),
-    # -- 动态: sq 上界非对齐 65535 (T=64k) --
     dict(dynamic=True, shapes=[(65535, 65536)]),
-    # -- 动态: 上界 64k×64k (大 shape, perf) --
-    dict(dynamic=True, shapes=[(32768, 32768), (65536, 65536)], perf=True),
-    # -- 动态: 中档方形 (fork 动态大 shape; 动态编译路径在 4096/7168 的
-    #    correctness/perf 对照, 与静态 q4096/q7168_nb28 量化动态 vs 静态差异) --
-    dict(dynamic=True, shapes=[(4096, 4096), (7168, 7168)], perf=True),
+    dict(dynamic=True, shapes=[(32768, 32768)], perf=True),      # 大 (flash_attn 基准镜像)
+    dict(dynamic=True, shapes=[(65536, 65536)], perf=True),      # sq=T 上界 (flash_attn 基准镜像)
+    # -- 动态: 中档方形 (fork 动态大 shape; 动态编译 perf 对照) --
+    dict(dynamic=True, shapes=[(4096, 4096)], perf=True),
+    dict(dynamic=True, shapes=[(7168, 7168)], perf=True),
 ]
 
 
