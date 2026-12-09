@@ -163,6 +163,11 @@ pytest mhc/test_mhc.py -v -s                # mHC 全部用例 (路由 + 正确�
 pytest mhc/test_mhc.py -v -k "routing"      # CPU 路由测试 (无需 NPU)
 pytest mhc/test_mhc.py -v -k "not perf"     # 跳过性能用例
 
+pytest flashmla/test_flashmla_bwd.py -v -s            # FlashMLA bwd 全部 (正确性 + 性能)
+pytest flashmla/test_flashmla_bwd.py -v -k "not perf" # 跳过性能
+pytest flashmla/test_flashmla_bwd.py -v -k "q4096"    # 按 shape 过滤
+pytest flashmla/test_flashmla_bwd_baseline.py -v -s   # FlashMLA bwd vs ops (sparse_flash_mla_grad)
+
 pytest mixed_triton_tilelang/test_mixed_deployment.py -v -s            # 混合部署全部场景
 pytest mixed_triton_tilelang/test_mixed_deployment.py -v -k same_process
 pytest mixed_triton_tilelang/test_mixed_deployment.py -v -k cross_process
@@ -177,6 +182,44 @@ pytest standalone/simd/test_simd_vdup_general.py -v           # 独立单算子�
 pytest standalone/simd/test_simd_vdupv_general.py -v          # 独立单算子测试 (不入回归清单)
 pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子测试 (不入回归清单)
 ```
+
+## 环境变量说明
+
+### 全局性能变量(优先级高于各算子局部变量)
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `PERF_ROUNDS` | 性能/对标用例的 do_bench(或冷 L2 计时)**多轮数**,取**中位数**作为最终结果(抗 A/B 交替热节流);主测试 perf 与全部对标脚本均生效 | `1`(= 各算子上游单轮口径) |
+| `PERF_ASSERT_FASTER` | `=1` 时对标用例增加验收断言:tilelang 必须快于对标算子(ratio > 1) | 关闭(仅输出对比) |
+
+```bash
+# 3 轮中位数 (主测试 perf):
+PERF_ROUNDS=3 pytest mha/test_mha.py -v -k perf
+# 全局验收 (多轮 + 断言, 一条命令覆盖任意算子对标):
+PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
+```
+
+### 计时 backend(逐算子,仅影响 tilelang 侧 do_bench)
+
+`<算子>_BENCH_BACKEND`(默认 `msprof_detail`,设备侧核函数时间;可换 `wall`
+含 host 开销,仅诊断用):`MHA_BENCH_BACKEND` / `GQA_BENCH_BACKEND` /
+`KDA_BENCH_BACKEND` / `QSA_BENCH_BACKEND` / `DSA_BENCH_BACKEND` /
+`MLA_BENCH_BACKEND` / `MHC_BENCH_BACKEND` / `FLASHMLA_BENCH_BACKEND`。
+
+### 对标脚本局部变量(均可被全局 `PERF_ROUNDS` / `PERF_ASSERT_FASTER` 覆盖)
+
+| 算子 | 多轮数 | 验收断言 | 跳过对标 | 其他 |
+|---|---|---|---|---|
+| MHA | `MHA_FA_ROUNDS` | `MHA_FA_ASSERT_FASTER` | `MHA_FA_BASELINE=0` | `MHA_BENCH_TORCH=0` 关闭主测试附带 torch SDPA 对比 |
+| GQA | `GQA_FIA_ROUNDS` | `GQA_FIA_ASSERT_FASTER` | `GQA_FIA_BASELINE=0` | `OPST_VENDOR_ROOT`(FIA vendor 构建路径)、`GQA_BENCH_TORCH=0` 同上 |
+| KDA | `KDA_GBSA_ROUNDS` | `KDA_GBSA_ASSERT_FASTER` | `KDA_GBSA_BASELINE=0` | — |
+| QSA | `QSA_GBSA_ROUNDS` | `QSA_GBSA_ASSERT_FASTER` | `QSA_GBSA_BASELINE=0` | `QSA_GBSA_BACKEND`(对标侧计时 backend) |
+| DSA | `DSA_GBSA_ROUNDS` | `DSA_GBSA_ASSERT_FASTER` | `DSA_GBSA_BASELINE=0` | — |
+| MLA | `MLA_GBSA_ROUNDS` | `MLA_GBSA_ASSERT_FASTER` | `MLA_GBSA_BASELINE=0` | `MLA_OUT_TOL` / `MLA_LSE_TOL` / `MLA_MAXLOG_TOL`(精度容差覆盖) |
+| mHC | —(仅全局) | `MHC_ASSERT_FASTER` | `MHC_BASELINE=0` | — |
+| FlashMLA bwd | —(仅全局) | —(仅全局) | `FLASHMLA_GRAD_BASELINE=0` | 对标侧为冷 L2 核函数计时(不经 do_bench,backend 变量仅影响主测试) |
+
+其他:`MIXED_WORKER_TIMEOUT`(混合部署 worker 超时秒数,默认 900)。
 
 ## GQA 算子说明
 
