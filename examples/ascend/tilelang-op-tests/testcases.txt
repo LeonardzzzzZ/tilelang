@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
 # 生成时间: 2026-12-05 18:20:56
-# 用例总数: 346
+# 用例总数: 350
 #   dsa/test_dsa.py: 29
 #   dsa/test_dsa_gbsa_baseline.py: 4
 #   dsa/test_dsa_gbsa_baseline_bnsd.py: 4
@@ -374,3 +374,9 @@ flashmla/test_flashmla_bwd_baseline.py::test_flashmla_bwd_perf_vs_ops[flashmla_b
 flashmla/test_flashmla_bwd_baseline.py::test_flashmla_bwd_perf_vs_ops[flashmla_bwd_grad_q4096-k4096-t2048]
 flashmla/test_flashmla_bwd_baseline.py::test_flashmla_bwd_perf_vs_ops[flashmla_bwd_grad_q4096-k8192-t2048]
 flashmla/test_flashmla_bwd_baseline.py::test_flashmla_bwd_perf_vs_ops[flashmla_bwd_grad_q4017-k4019-t640]
+
+# ---- 以下为自动同步追加的新增用例 (--sync, 时间: 2026-12-09 19:01:44) ----
+flashmla/test_flashmla_bwd_baseline_dobench.py::test_flashmla_bwd_perf_vs_ops_dobench[flashmla_bwd_grad_q4096-k4096-t640]
+flashmla/test_flashmla_bwd_baseline_dobench.py::test_flashmla_bwd_perf_vs_ops_dobench[flashmla_bwd_grad_q4096-k4096-t2048]
+flashmla/test_flashmla_bwd_baseline_dobench.py::test_flashmla_bwd_perf_vs_ops_dobench[flashmla_bwd_grad_q4096-k8192-t2048]
+flashmla/test_flashmla_bwd_baseline_dobench.py::test_flashmla_bwd_perf_vs_ops_dobench[flashmla_bwd_grad_q4017-k4019-t640]

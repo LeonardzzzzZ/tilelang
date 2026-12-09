@@ -41,7 +41,8 @@ tilelang-op-tests/
 ├── flashmla/               # FlashMLA bwd (fused sparse attention backward) 算子
 │   ├── kernel_bwd.py       # Backward kernel (逐字复制, sparse_attention_bwd)
 │   ├── test_flashmla_bwd.py        # 集成 pytest: 正确性 + 性能
-│   └── test_flashmla_bwd_baseline.py  # 性能对标 ops sparse_flash_mla_grad
+│   ├── test_flashmla_bwd_baseline.py  # 性能对标 ops sparse_flash_mla_grad (冷 L2 口径)
+│   └── test_flashmla_bwd_baseline_dobench.py  # 同对标 do_bench 口径副本 (与主测试 perf 同构)
 ├── dsa/                    # DSA (GLM DSA, DeepSeek Sparse Attention) 算子
 │   ├── test_dsa.py         # 自包含 pytest 脚本 (稀疏注意力, 含 SIMD mask 探针)
 │   ├── test_dsa_gbsa_baseline.py       # GBSA 性能基准 (TND, CANN 9.2.0 实测可用)
@@ -217,7 +218,8 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | DSA | `DSA_GBSA_ROUNDS` | `DSA_GBSA_ASSERT_FASTER` | `DSA_GBSA_BASELINE=0` | — |
 | MLA | `MLA_GBSA_ROUNDS` | `MLA_GBSA_ASSERT_FASTER` | `MLA_GBSA_BASELINE=0` | `MLA_OUT_TOL` / `MLA_LSE_TOL` / `MLA_MAXLOG_TOL`(精度容差覆盖) |
 | mHC | —(仅全局) | `MHC_ASSERT_FASTER` | `MHC_BASELINE=0` | — |
-| FlashMLA bwd | —(仅全局) | —(仅全局) | `FLASHMLA_GRAD_BASELINE=0` | 对标侧为冷 L2 核函数计时(不经 do_bench,backend 变量仅影响主测试) |
+| FlashMLA bwd(冷 L2) | —(仅全局) | —(仅全局) | `FLASHMLA_GRAD_BASELINE=0` | 对标侧为冷 L2 核函数计时(不经 do_bench,backend 变量仅影响主测试) |
+| FlashMLA bwd(do_bench) | —(仅全局) | —(仅全局) | `FLASHMLA_GRAD_DOBENCH_BASELINE=0` | 双侧 do_bench 全核口径,TL fn 与主测试 perf 同构 |
 
 其他:`MIXED_WORKER_TIMEOUT`(混合部署 worker 超时秒数,默认 900)。
 
@@ -494,7 +496,8 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | DSA | `dsa/test_dsa_gbsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(4+4 条用例) |
 | mHC | `mhc/test_mhc_baseline.py` | ops-transformer **experimental/mhc**(`mhc_pre_ext`/`mhc_post_ext`/`mhc_res_ext`) | ⚠️ 需编译安装 vendor(2 条用例) |
 | MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` (AscendC SparseFlashMla) | ✅ 可用(10 条用例: prefill 5 + decode 5, 不支持平台优雅 skip) |
-| FlashMLA bwd | `flashmla/test_flashmla_bwd_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla_grad` (AscendC SparseFlashMlaGrad) | 🔶 ops 接口签名动态适配(首次运行输出 probe 诊断);4 条用例(PR 对标核心点) |
+| FlashMLA bwd | `flashmla/test_flashmla_bwd_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla_grad` (AscendC SparseFlashMlaGrad) | ✅ 冷 L2 kernel-only 口径(PR 对比口径,ratio 可交叉验证 2.33x 等);4 条用例 |
+| FlashMLA bwd (do_bench) | `flashmla/test_flashmla_bwd_baseline_dobench.py` | 同上 | ✅ do_bench 全核口径(仓库统一口径,TL 数字与主测试 perf 直接对齐);4 条用例 |
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、H=1、同 seed 同输入、
   `softmax_scale=1/sqrt(D)`、`mask_mode=0` 全量注意力),双侧对齐 tilelang MHA 单头
