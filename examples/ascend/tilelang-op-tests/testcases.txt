@@ -446,3 +446,7 @@ rmsnorm/test_rmsnorm_baseline.py::test_rmsnorm_bwd_perf_vs_ops[rmsnorm_r1048576-
 rmsnorm/test_rmsnorm_baseline.py::test_rmsnorm_bwd_perf_vs_ops[rmsnorm_r1048576-d8192]
 rmsnorm/test_rmsnorm_baseline.py::test_rmsnorm_bwd_perf_vs_ops[rmsnorm_r65536-d4096]
 rmsnorm/test_rmsnorm_baseline.py::test_rmsnorm_bwd_perf_vs_ops[rmsnorm_r242144-d1792]
+
+# ---- 以下为自动同步追加的新增用例 (--sync, 时间: 2026-12-09 19:48:40) ----
+mha/test_mha.py::test_mha_correctness[mha_dyn_q4097-k256]
+mha/test_mha.py::test_mha_perf[mha_dyn_q4097-k256]

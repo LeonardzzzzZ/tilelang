@@ -1,42 +1,30 @@
-"""Cube implementation of KDA chunk prefill for Ascend A5.
+"""Kimi Delta Attention chunk prefill for Ascend.
 
-``total_tokens`` is ``T.dynamic()`` and is bound from the packed ``q`` tensor.
+``KDAChunkPrefill`` is the host entry. One call runs three kernels: prepare
+the chunk factors, walk the recurrent state, and write the attention output.
+``total_tokens`` is dynamic and is bound from the packed ``q`` tensor.
 ``num_seqs`` and ``aligned`` are compile-time constants. ``cu_seqlens`` has
 shape ``[num_seqs + 1]`` and every kernel reads it. Omitting ``cu_seqlens``
-on the host synthesizes ``[0, q.shape[1]]``.
+selects the single sequence ``[0, q.shape[1]]``.
 
 A launch is aligned when every sequence length is a multiple of 64, including
-an empty sequence. That specialization keeps the 2026-11-05 full-chunk Cube
-math: W/U use a direct L0C-to-GM fixpipe. Prepare, state, and output share one
-serial task loop; ``aligned`` is a Python constant, so the tail loads and the
-varlen Cube stores are absent from the aligned IR. A pipeline over that stripe
-does not lower: the trip count depends on the block index, and the overlapped
-body does not fit in UB. The two reference-row blocks inside one chunk are
-pipelined; that loop trips twice and only the scaled tiles are eligible for a
-second copy. The task count and the chunk-to-sequence map are
-recomputed from ``cu_seqlens`` so the Cube loop bound is a scalar, not a UB
-value. Any remainder uses the varlen kernel. There the tail is the task whose
-local chunk is the short last chunk of its sequence; it loads only the valid
-rows and zero-fills the rest.
+an empty sequence. Aligned kernels store full chunks from L0C to global
+memory. Any other length uses the variable-length kernels. A tail chunk loads
+its valid rows and zero-fills the rest.
 
-The supported range is ``B=1``, ``H=HV`` even, ``K=V=128``, ``BT=64``, BF16
-activations, FP32 raw-gate parameters, and a raw sigmoid gate lower bound of
-``-5``. Head count, sequence count, alignment, and the AIC count select the
-compiled specialization. The grid is one block per AIC. Prepare and output
-stripe ``chunk × head`` tasks (a head pair for prepare). State stripes
-``sequence × value tile`` and keeps one sequence's chunk chain on that block.
-State reloads ``h0[s]`` for its sequence and does not prefetch the tail or
-the next sequence. The host entry is ``KDAChunkPrefill``.
-
-Upstream history (verbatim copies into this suite):
-- 2026-11: initial import from shakespearjia/tilelang (branch kdaSupport,
-  examples/ascend/kda/kda_prefill.py).
-- 2026-12-03: merged yangsichan/tilelang-asc PR#19 commit bfa5ef0
-  ("[Examples][Ascend] Fix KDA kernel precision issue"): the varlen tail
-  zero-fills switched from scalar ``T.fill`` to explicit SIMD stores
-  (``simd_zero_tail_rows`` / ``simd_zero_beta_tail``) so the short DMA's
-  implicit 32-byte padding cannot leak into the logical tail rows.
+Supported inputs are packed ``B=1``, even ``H = HV``, ``K = V = 128``, and
+chunk length 64. Activations are BF16. Raw-gate parameters are FP32, and the
+raw sigmoid gate is bounded below by ``-5``. Head count, sequence count,
+alignment, and the AIC count select the compiled kernel. The grid is one
+block per AIC. Prepare and output assign chunk-by-head tasks, and prepare
+pairs heads. State assigns sequence-by-value-tile tasks and keeps one
+sequence's chunk chain on that block.
 """
+# 本仓同步记录:
+# - 2026-12-03: merged yangsichan/tilelang-asc PR#19 commit bfa5ef0 (SIMD 零填充, 精度修复)
+# - 2026-12-09: merged yangsichan/tilelang-asc PR#19 commit 4ad8b15
+#   (simd_zero_tail_rows / simd_zero_beta_tail 宏替换 T.fill 尾部零填充, RAW 依赖优化)
+
 
 import functools
 import math
@@ -378,9 +366,7 @@ def prepare(
                 ref_slot = row_begin + T.int32(SCORE_REF)
                 ref = T.if_then_else(last_row < ref_slot, last_row, ref_slot)
                 block_end = row_begin + T.int32(SCORE_BLOCK)
-                col_end = T.if_then_else(
-                    last_row + T.int32(1) < block_end, last_row + T.int32(1), block_end
-                )
+                col_end = T.if_then_else(last_row + T.int32(1) < block_end, last_row + T.int32(1), block_end)
                 with T.Stage(0), T.SimdVF():
                     mask = T.simd.pset(32)
                     zero = T.simd.vdup(T.float32(0.0), "float32", mask)
@@ -393,12 +379,8 @@ def prepare(
                             gc_c = T.simd.vld(raw_g_ub[ref, col])
                             gap = T.simd.vsel(T.simd.vsub(gc_i, gc_c, mask), zero, in_rows)
                             up = T.simd.vexp(T.simd.vmuls(gap, T.float32(LN2), mask), mask)
-                            q_value = T.simd.vcvt(
-                                T.simd.vld(qg_ub[row, col], "UNPK_B16"), "float32"
-                            )
-                            k_value = T.simd.vcvt(
-                                T.simd.vld(kp_ub[row, col], "UNPK_B16"), "float32"
-                            )
+                            q_value = T.simd.vcvt(T.simd.vld(qg_ub[row, col], "UNPK_B16"), "float32")
+                            k_value = T.simd.vcvt(T.simd.vld(kp_ub[row, col], "UNPK_B16"), "float32")
                             T.simd.vsts(
                                 q_up[local, col],
                                 T.simd.vcvt(
@@ -425,9 +407,7 @@ def prepare(
                             gc_c = T.simd.vld(raw_g_ub[ref, col])
                             gap = T.simd.vsel(T.simd.vsub(gc_c, gc_i, mask), zero, before_end)
                             down = T.simd.vexp(T.simd.vmuls(gap, T.float32(LN2), mask), mask)
-                            k_value = T.simd.vcvt(
-                                T.simd.vld(kp_ub[row, col], "UNPK_B16"), "float32"
-                            )
+                            k_value = T.simd.vcvt(T.simd.vld(kp_ub[row, col], "UNPK_B16"), "float32")
                             T.simd.vsts(
                                 k_down[row, col],
                                 T.simd.vcvt(

@@ -1,18 +1,28 @@
 # -*- coding: utf-8 -*-
 """MHA (Multi-Head Attention) 算子 pytest 测试脚本 (自包含, 不依赖原测试工程).
 
-来源参考 (dangyw18/tilelang fork, commit 49a5122):
-    - kernel 实现:   examples/ascend/flash_attention/core.py       (flash_attention_fwd)
-    - 封装与参考实现: examples/ascend/flash_attention/example_mha.py
-    - 正确性用例:    examples/ascend/flash_attention/test_mha.py
-    仓库地址: https://github.com/dangyw18/tilelang/tree/49a51226eb4068d5c0bf205cee886d2a7dcf0b05/examples/ascend/flash_attention/
+来源参考 (yangsichan/tilelang-asc PR #42, commit 2b8f419, core_mha.py; 前身
+DenseMHAFwdOp 的源实现):
+    - kernel 实现:   examples/ascend/flash_attention/core_mha.py      (flash_attention_fwd)
+    - 封装与合并:    examples/ascend/flash_attention/example_mha.py   (_merge_partials / compile_mha)
+    仓库地址: https://github.com/zhangwenhao91/tilelang-asc/tree/e848d86d1d6ff5431d25c2c1d169963a957511d6/examples/ascend/flash_attention/
+    前身 PR:     https://github.com/yyttt6/TileOPs/pull/157 (zhangwenhao91 e848d86)
+    PR:         https://github.com/yangsichan/tilelang-asc/pull/42
 
 说明
     O = softmax(Q @ K^T / sqrt(D)) @ V, Q/K/V: [seq, D]。
-    与 GQA 用的 kernel 不同, 本 fork 支持 动态 shape (T.dynamic):
-    q_len 运行时可变 (允许非 128 对齐, GM 尾部 clamp + L1 零填充), 一次编译
-    可在多个 shape 上运行; kv_len 仍要求 128 对齐。
-    静态 (int) 编译时 q_len / kv_len 均要求 128 对齐 (kernel 内 assert)。
+    2026-12-09 kernel 升级为 PR #42 (query-lanes + return_lse, 见 PR #157 前身):
+    - 转置 score GEMM: K 流式进 L0A, Q 驻留 L0B, L0C 产 [key, query] 块;
+    - query-lane online softmax (转置布局按 key 行 / query lane 列规约);
+    - 紧凑 NZ 概率存储 (vsstb 直写, PV GEMM 无转换消费);
+    - 不平衡 query 网格 split-KV: (M tiles × KV blocks) 任务均分到
+      cube_core_num 核, 部分输出 + LSE 由 _merge_partials 加权合并
+      (运行时自动判定: q_tiles > cores 且不整除且 kv_len > 256);
+    - 静态 q_len 允许非 128 对齐 (GM 尾部 clamp + L1 零填充), 动态
+      T.dynamic 一次编译多 shape 复用不变; kv_len 仍要求 128 对齐;
+    - [编译标志] TL_DEVICE_COMPILE_FLAGS: ["-fno-jump-tables"] (PR 6af01a1
+      口径, forward/merge 共用): stages=2 流水线下生成的 jump table 标量跳转
+      在本环境 aicore 崩溃, 禁用后正常; kernel 本体与上游 100% 逐字一致。
 
 运行环境
     - Ascend NPU 服务器: CANN + torch_npu + tilelang (tilelang.ascend)
@@ -27,14 +37,16 @@
 
 kernel 约束 (不满足会在用例表中直接报错)
     1. D 固定为 128 (SIMD softmax NZ 打包路径限制);
-    2. kv_len 必须能被 block_kv = 128 整除 (动态/静态均要求);
-    3. 静态 (dynamic=False) 时 q_len 也必须能被 block_q = 128 整除;
-       动态 (dynamic=True) 时 q_len 仅要求为正 (允许非对齐, 如 4097);
-    4. num_blocks 显式指定时要求静态 q_len, 且 M tiles (ceil(q_len/128))
-       必须能被 num_blocks 整除; 默认 None = 每 core 一个 M tile
-       (此时 NUM_BLOCKS = M tiles, M tiles=28 的 shape 天然用满 28 核);
+    2. kv_len 必须为正且能被 block_kv = 128 整除 (动态/静态均要求);
+    3. q_len 仅要求为正: 静态编译允许非 128 对齐 (clamp + 零填充, 上游
+       新能力); 本测试规格仍约定非对齐 sq 由动态路径承载 (对齐 PR
+       DenseMHAFwdOp 运行时策略: q%128!=0 走动态编译);
+    4. num_blocks 显式指定时: 非 split 路径要求静态 q_len 且 M tiles
+       (ceil(q_len/128)) 整除; split-KV 路径允许不整除 (kernel 内判定);
+       默认 None = 运行时取 cube_core_num;
     5. 输入 dtype 固定 bfloat16 (fp32 累加); out_dtype 支持
-       float32 (fork MHA 默认) / bfloat16 / float16。
+       float32 (PR DenseMHAFwdOp 口径, split 路径仅支持) /
+       bfloat16 / float16 (仅 direct 路径)。
 
 测试规格 (通过用例默认值承载, 需变更时在单个 case 中显式指定):
     dtype = bfloat16, out_dtype = float32 (fork MHA 口径),
@@ -57,6 +69,7 @@ import os
 import statistics
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 
 import pytest
 
@@ -73,18 +86,24 @@ except ImportError as exc:  # pragma: no cover - 仅在依赖缺失的环境触�
 
 # ---------------------------------------------------------------------------
 # 1. Kernel 实现
-#    逐字复制自 dangyw18/tilelang examples/ascend/flash_attention/core.py @ 49a5122,
-#    包括 FwdTiling 与 flash_attention_fwd (支持动态 q_len/kv_len, 含 return_lse 路径)。
-#    如需同步上游 kernel 更新, 整段替换本节即可, 请勿单独改动实现细节。
-#    注意: 与 gqa/test_gqa.py 中的 kernel 是不同版本 (本版支持动态 shape,
-#    Q 每 KV 迭代重载 L0A, softmax 先缩放写回, 无 unit_flag_ctrl), 勿混用。
+#    逐字复制自 zhangwenhao91/TileOPs PR #157 (feat/ascend/dense-mha,
+#    _mha_query_lanes.py, = zhangwenhao91/tilelang-asc core_mha.py @ e848d86
+#    = DenseMHAFwdOp 源), 包括 FwdTiling 与 flash_attention_fwd
+#    (query-lanes 版: 转置 score GEMM + Q 驻留 L0B + split_kv 部分输出路径)。
+#    kernel 本体与上游 100% 逐字一致 (num_stages=2, versions=2 原样);
+#    stages=2 生成的 jump table 标量指令在本环境 aicore 崩溃 (bisect 复现,
+#    AIC "scalar instruction is abnormal"), 上游 PR 后续 commit (6af01a1)
+#    以 TL_DEVICE_COMPILE_FLAGS: ["-fno-jump-tables"] 根治 —— 见 Section 2
+#    compile_mha 的 pass_configs。如需同步上游 kernel 更新, 整段替换本节即可。
+#    注意: 与 gqa/test_gqa.py 中的 kernel 是不同版本 (GQA 是 Q@K^T 朝向的
+#    旧 SIMD softmax-packing 路径), 勿混用。
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class FwdTiling:
     block_q: int = 128
     block_kv: int = 128
-    num_stages: int = 3
+    num_stages: int = 2
 
 
 def flash_attention_fwd(
@@ -96,8 +115,8 @@ def flash_attention_fwd(
     softmax_scale=None,
     num_blocks=None,
     tiling=None,
-    manual_schedule=False,
     return_lse=False,
+    split_kv=False,
 ):
     tiling = tiling or FwdTiling()
 
@@ -117,8 +136,7 @@ def flash_attention_fwd(
     # real limits of the current kernel, not tunables — validate explicitly
     # rather than advertise flexibility the code does not have.
     assert head_dim == 128, "The SIMD packing path requires head_dim == 128."
-    assert BR % 2 == 0
-    assert BC == 2 * VL
+    assert BR == BC == 2 * VL
     if isinstance(q_len, int):
         assert q_len > 0 and q_len % BR == 0
     if isinstance(kv_len, int):
@@ -131,10 +149,10 @@ def flash_attention_fwd(
         NUM_BLOCKS = NUM_M_TILES
         M_TILES_PER_BLOCK = 1
     else:
-        assert isinstance(q_len, int), "Explicit num_blocks requires a static q_len."
         NUM_BLOCKS = num_blocks
         assert NUM_BLOCKS > 0
-        assert NUM_M_TILES % NUM_BLOCKS == 0, "M tiles must divide evenly across cores."
+        if not split_kv and isinstance(q_len, int):
+            assert NUM_M_TILES % NUM_BLOCKS == 0, "M tiles must divide evenly across cores."
         M_TILES_PER_BLOCK = NUM_M_TILES // NUM_BLOCKS
 
     is_cast_out = out_dtype != accum_dtype
@@ -142,110 +160,11 @@ def flash_attention_fwd(
         f"out_dtype must be {accum_dtype} (no cast) or a 16-bit type (bfloat16/float16); got {out_dtype!r}."
     )
 
+    assert math.isfinite(scale) and scale > 0
+    if split_kv:
+        assert num_blocks is not None and not is_cast_out
+
     # -- shared T.macros (capture the compile-time locals above) -------------
-
-    @T.macro
-    def qk(kv, K, Q_shared, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub):
-        T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared[0:BC, 0:D])
-        T.copy(Q_shared[0:BR, 0:D], qk_a_l0)
-        T.copy(K_shared[0:BC, 0:D], qk_b_l0)
-        T.gemm(qk_a_l0, qk_b_l0, qk_acc_l0c, transpose_B=True, clear_accum=True)
-        T.dual_copy(qk_acc_l0c, S_ub[0:ROWS, 0:BC])
-
-    @T.macro
-    def softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub):
-        with T.SimdVF(latency=735):
-            softmax_full = S.pset(32, "PAT_ALL")
-            softmax_one = S.pset(32, "PAT_VL1")
-            softmax_b16 = S.pset(16, "PAT_VL128")
-            dst_nz_ptr = S.make_ubuf_ptr(
-                T.access_ptr(P_nz_ub[0, 0], "w", ROWS + 1, BC),
-                "bfloat16",
-            )
-
-            S.vsts(old_m_ub[0], S.vld(m_ub[0], "NORM"), softmax_full, "NORM_B32")
-
-            for r in range(0, ROWS, 2):
-                s00 = S.vmuls(S.vld(S_ub[r, 0], "NORM"), T.float32(scale), softmax_full)
-                s01 = S.vmuls(S.vld(S_ub[r, VL], "NORM"), T.float32(scale), softmax_full)
-                s10 = S.vmuls(S.vld(S_ub[r + 1, 0], "NORM"), T.float32(scale), softmax_full)
-                s11 = S.vmuls(S.vld(S_ub[r + 1, VL], "NORM"), T.float32(scale), softmax_full)
-                S.vsts(S_ub[r, 0], s00, softmax_full, "NORM_B32")
-                S.vsts(S_ub[r, VL], s01, softmax_full, "NORM_B32")
-                S.vsts(S_ub[r + 1, 0], s10, softmax_full, "NORM_B32")
-                S.vsts(S_ub[r + 1, VL], s11, softmax_full, "NORM_B32")
-
-                max0 = S.vcmax(S.vmax(s00, s01, softmax_full), softmax_full)
-                max1 = S.vcmax(S.vmax(s10, s11, softmax_full), softmax_full)
-                S.vsts(m_ub[r], max0, softmax_one, "ONEPT_B32")
-                S.vsts(m_ub[r + 1], max1, softmax_one, "ONEPT_B32")
-
-            S.mem_bar("VST_VLD")
-            merged_max = S.vmax(S.vld(m_ub[0], "NORM"), S.vld(old_m_ub[0], "NORM"), softmax_full)
-            S.vsts(m_ub[0], merged_max, softmax_full, "NORM_B32")
-            S.mem_bar("VST_VLD")
-
-            for r in range(0, ROWS, 2):
-                max0 = S.vld(m_ub[r], "BRC_B32")
-                max1 = S.vld(m_ub[r + 1], "BRC_B32")
-                p00, p01 = S.vld2(S_ub[r, 0], "DINTLV_B32")
-                p10, p11 = S.vld2(S_ub[r + 1, 0], "DINTLV_B32")
-                e00 = S.vexpdif(p00, max0, softmax_full)
-                e10 = S.vexpdif(p10, max1, softmax_full)
-                e01 = S.vexpdif(p01, max0, softmax_full)
-                e11 = S.vexpdif(p11, max1, softmax_full)
-                row_sum0 = S.vcadd(S.vadd(e00, e01, softmax_full), softmax_full)
-                row_sum1 = S.vcadd(S.vadd(e10, e11, softmax_full), softmax_full)
-                S.vsts(row_sum_ub[r], row_sum0, softmax_one, "ONEPT_B32")
-                S.vsts(row_sum_ub[r + 1], row_sum1, softmax_one, "ONEPT_B32")
-
-                even_bf16_0 = S.vcvt(e00, "bfloat16", softmax_full, sat=False, part=0)
-                even_bf16_1 = S.vcvt(e10, "bfloat16", softmax_full, sat=False, part=0)
-                odd_bf16_0 = S.vcvt(e01, "bfloat16", softmax_full, sat=False, part=1)
-                odd_bf16_1 = S.vcvt(e11, "bfloat16", softmax_full, sat=False, part=1)
-                merged_bits0 = S.vor(
-                    T.reinterpret(even_bf16_0, "uint16x128"),
-                    T.reinterpret(odd_bf16_0, "uint16x128"),
-                    softmax_b16,
-                )
-                merged_bits1 = S.vor(
-                    T.reinterpret(even_bf16_1, "uint16x128"),
-                    T.reinterpret(odd_bf16_1, "uint16x128"),
-                    softmax_b16,
-                )
-                dst_nz_ptr = S.vsstb(
-                    T.reinterpret(merged_bits0, "bfloat16x128"),
-                    dst_nz_ptr,
-                    T.int32(((ROWS + 1) << 16) | 1),
-                    softmax_b16,
-                    update=True,
-                )
-                dst_nz_ptr = S.vsstb(
-                    T.reinterpret(merged_bits1, "bfloat16x128"),
-                    dst_nz_ptr,
-                    T.int32(((ROWS + 1) << 16) | 1),
-                    softmax_b16,
-                    update=True,
-                )
-
-            S.mem_bar("VST_VLD")
-            alpha_reg = S.vexpdif(S.vld(old_m_ub[0], "NORM"), S.vld(m_ub[0], "NORM"), softmax_full)
-            S.vsts(alpha_ub[0], alpha_reg, softmax_full, "NORM_B32")
-            l_scaled = S.vmul(S.vld(l_ub[0], "NORM"), alpha_reg, softmax_full)
-            l_updated = S.vadd(l_scaled, S.vld(row_sum_ub[0], "NORM"), softmax_full)
-            S.vsts(l_ub[0], l_updated, softmax_full, "NORM_B32")
-
-    @T.macro
-    def pack_p(P_nz_ub, P_shared):
-        T.dual_copy(P_nz_ub[0:ROWS, 0:BC], P_shared[0:BR, 0:BC])
-
-    @T.macro
-    def pv(kv, V, P_shared, V_shared, pv_a_l0, pv_b_l0, pv_acc_l0c, O_tmp_ub):
-        T.copy(V[kv * BC : (kv + 1) * BC, 0:D], V_shared[0:D, 0:BC], transpose=True)
-        T.copy(P_shared[0:BR, 0:BC], pv_a_l0)
-        T.copy(V_shared[0:D, 0:BC], pv_b_l0)
-        T.gemm(pv_a_l0, pv_b_l0, pv_acc_l0c, transpose_B=True, clear_accum=True)
-        T.dual_copy(pv_acc_l0c, O_tmp_ub[0:ROWS, 0:D])
 
     @T.macro
     def accumulate_output(O_tmp_ub, O_ub, alpha_ub):
@@ -260,16 +179,15 @@ def flash_attention_fwd(
                     S.vsts(O_ub[i, c], updated, rescale_mask, "NORM_B32")
 
     @T.macro
-    def kv_auto(
+    def kv_query_lanes(
         kv,
         K,
         V,
-        Q_shared,
         K_shared,
         V_shared,
         P_shared,
-        qk_a_l0,
-        qk_b_l0,
+        k_l0a,
+        q_l0b,
         pv_a_l0,
         pv_b_l0,
         qk_acc_l0c,
@@ -281,64 +199,63 @@ def flash_attention_fwd(
         m_ub,
         l_ub,
         alpha_ub,
-        old_m_ub,
-        row_sum_ub,
     ):
-        qk(kv, K, Q_shared, K_shared, qk_a_l0, qk_b_l0, qk_acc_l0c, S_ub)
-        softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub)
-        pack_p(P_nz_ub, P_shared)
-        pv(kv, V, P_shared, V_shared, pv_a_l0, pv_b_l0, pv_acc_l0c, O_tmp_ub)
-        accumulate_output(O_tmp_ub, O_ub, alpha_ub)
+        T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared)
+        T.copy(K_shared, k_l0a)
+        T.gemm(k_l0a, q_l0b, qk_acc_l0c, transpose_B=True, clear_accum=True, unit_flag_ctrl=3)
+        T.dual_copy(qk_acc_l0c, S_ub, unit_flag_ctrl=3)
 
-    @T.macro
-    def kv_manual(
-        kv,
-        K,
-        V,
-        Q_shared,
-        K_shared,
-        V_shared,
-        P_shared,
-        qk_a_l0,
-        qk_b_l0,
-        pv_a_l0,
-        pv_b_l0,
-        qk_acc_l0c,
-        pv_acc_l0c,
-        S_ub,
-        P_nz_ub,
-        O_tmp_ub,
-        O_ub,
-        m_ub,
-        l_ub,
-        alpha_ub,
-        old_m_ub,
-        row_sum_ub,
-    ):
-        # Fixed-stage solution under manual per-pipe source ordering. The
-        # stage vector in source task order is:
-        # [0,1,1,1,3,5,6,3,6,6,6,7,7].
-        with T.Stage(0):
-            T.copy(K[kv * BC : (kv + 1) * BC, 0:D], K_shared[0:BC, 0:D])
-        with T.Stage(1):
-            T.copy(Q_shared[0:BR, 0:D], qk_a_l0)
-            T.copy(K_shared[0:BC, 0:D], qk_b_l0)
-            T.gemm(qk_a_l0, qk_b_l0, qk_acc_l0c, transpose_B=True, clear_accum=True)
-        with T.Stage(3):
-            T.dual_copy(qk_acc_l0c, S_ub[0:ROWS, 0:BC])
-        with T.Stage(5):
-            softmax(S_ub, P_nz_ub, m_ub, l_ub, alpha_ub, old_m_ub, row_sum_ub)
-        with T.Stage(6):
-            pack_p(P_nz_ub, P_shared)
-        with T.Stage(3):
-            T.copy(V[kv * BC : (kv + 1) * BC, 0:D], V_shared[0:D, 0:BC], transpose=True)
-        with T.Stage(6):
-            T.copy(P_shared[0:BR, 0:BC], pv_a_l0)
-            T.copy(V_shared[0:D, 0:BC], pv_b_l0)
-            T.gemm(pv_a_l0, pv_b_l0, pv_acc_l0c, transpose_B=True, clear_accum=True)
-        with T.Stage(7):
-            T.dual_copy(pv_acc_l0c, O_tmp_ub[0:ROWS, 0:D])
-            accumulate_output(O_tmp_ub, O_ub, alpha_ub)
+        with T.SimdVF(latency=1000):
+            mask = S.pset(32, "PAT_ALL")
+            previous_max = S.vld(m_ub[0], "NORM")
+            packed_mask = S.pset(16, "PAT_VL64")
+            probability_ptr = S.make_ubuf_ptr(T.access_ptr(P_nz_ub[0, 0], "w", BC + 1, ROWS), "bfloat16")
+            maximum = S.alloc_local((4,), accum_dtype)
+            for i in T.unroll(4, explicit=True):
+                maximum[i] = S.vdup(-T.infinity(accum_dtype), accum_dtype, mask)
+            for j in range(0, BC, 4):
+                for i in T.unroll(4, explicit=True):
+                    score = S.vld(S_ub[j + i, 0], "NORM")
+                    maximum[i] = S.vmax(maximum[i], score, mask)
+            maximum01 = S.vmax(maximum[0], maximum[1], mask)
+            maximum23 = S.vmax(maximum[2], maximum[3], mask)
+            scaled_max = S.vmuls(S.vmax(maximum01, maximum23, mask), T.float32(scale), mask)
+            next_max = S.vmax(previous_max, scaled_max, mask)
+            alpha = S.vexpdif(previous_max, next_max, mask)
+            S.vsts(m_ub[0], next_max, mask, "NORM_B32")
+            S.vsts(alpha_ub[0], alpha, mask, "NORM_B32")
+            sums = S.alloc_local((4,), accum_dtype)
+            for i in T.unroll(4, explicit=True):
+                sums[i] = S.vdup(T.float32(0), accum_dtype, mask)
+            for j in range(0, BC, 4):
+                for i in T.unroll(4, explicit=True):
+                    value = S.vmuls(S.vld(S_ub[j + i, 0], "NORM"), T.float32(scale), mask)
+                    probability = S.vexpdif(value, next_max, mask)
+                    sums[i] = S.vadd(sums[i], probability, mask)
+                    cast = S.vcvt(probability, "bfloat16", mask, part=0)
+                    packed_bits = S.vpack(T.reinterpret(cast, "uint32x64"), part=0)
+                    probability_ptr = S.vsstb(
+                        T.reinterpret(packed_bits, "bfloat16x128"),
+                        probability_ptr,
+                        T.int32(BC + 1 << 16 | 1),
+                        packed_mask,
+                        update=True,
+                    )
+            sum01 = S.vadd(sums[0], sums[1], mask)
+            sum23 = S.vadd(sums[2], sums[3], mask)
+            block_sum = S.vadd(sum01, sum23, mask)
+            denominator = S.alloc_var(accum_dtype)
+            denominator = S.vld(l_ub[0], "NORM")
+            S.vmadd(denominator, alpha, block_sum, mask)
+            S.vsts(l_ub[0], denominator, mask, "NORM_B32")
+
+        T.dual_copy(P_nz_ub[0:BC, 0:ROWS], P_shared)
+        T.copy(V[kv * BC : (kv + 1) * BC, 0:D], V_shared)
+        T.copy(P_shared, pv_a_l0)
+        T.copy(V_shared, pv_b_l0)
+        T.gemm(pv_a_l0, pv_b_l0, pv_acc_l0c, transpose_A=True, clear_accum=True, unit_flag_ctrl=3)
+        T.dual_copy(pv_acc_l0c, O_tmp_ub, unit_flag_ctrl=3)
+        accumulate_output(O_tmp_ub, O_ub, alpha_ub)
 
     @T.macro
     def init_m_l(m_ub, l_ub):
@@ -394,70 +311,83 @@ def flash_attention_fwd(
             S.vsts(lse_ub[0], lse, lse_mask, "NORM_B32")
         T.dual_copy(lse_ub[0:ROWS], LSE[mt * BR : (mt + 1) * BR])
 
-    kv_step = kv_manual if manual_schedule else kv_auto
+    TOTAL_TASKS = NUM_M_TILES * NUM_KV_BLOCKS
+    PARTIAL_ROWS = (NUM_M_TILES + NUM_BLOCKS - 1) * BR
+    if split_kv:
+        PARTIAL_SLOTS = T.ceildiv(T.ceildiv(TOTAL_TASKS, NUM_BLOCKS), NUM_KV_BLOCKS) + 1
 
-    if not return_lse:
+    @T.macro
+    def forward(Q, K, V, O, LSE):
+        with T.Kernel(NUM_BLOCKS) as bx:
+            Q_shared = T.alloc_l1((BR, D), dtype)
+            K_shared = T.alloc_l1((BC, D), dtype)
+            V_shared = T.alloc_l1((BC, D), dtype)
+            P_shared = T.alloc_l1((BC, BR), dtype)
 
-        @T.prim_func
-        def main(
-            Q: T.Buffer((q_len, D), dtype),
-            K: T.Buffer((kv_len, D), dtype),
-            V: T.Buffer((kv_len, D), dtype),
-            O: T.Buffer((q_len, D), out_dtype),
-        ):
-            with T.Kernel(NUM_BLOCKS) as bx:
-                Q_shared = T.alloc_l1((BR, D), dtype)
-                K_shared = T.alloc_l1((BC, D), dtype)
-                V_shared = T.alloc_l1((D, BC), dtype)
-                P_shared = T.alloc_l1((BR, BC), dtype)
+            qk_a_l0 = T.alloc_l0a((BC, D), dtype)
+            qk_b_l0 = T.alloc_l0b((BR, D), dtype)
+            pv_a_l0 = T.alloc_l0a((BC, BR), dtype)
+            pv_b_l0 = T.alloc_l0b((BC, D), dtype)
+            qk_acc_l0c = T.alloc_l0c((BC, BR), accum_dtype)
+            pv_acc_l0c = T.alloc_l0c((BR, D), accum_dtype)
 
-                qk_a_l0 = T.alloc_l0a((BR, D), dtype)
-                qk_b_l0 = T.alloc_l0b((BC, D), dtype)
-                pv_a_l0 = T.alloc_l0a((BR, BC), dtype)
-                pv_b_l0 = T.alloc_l0b((D, BC), dtype)
-                qk_acc_l0c = T.alloc_l0c((BR, BC), accum_dtype)
-                pv_acc_l0c = T.alloc_l0c((BR, D), accum_dtype)
+            S_ub = T.alloc_shared((BC, ROWS), accum_dtype)
+            P_nz_ub = T.alloc_shared((BC + 1, ROWS), dtype)
+            T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
+            O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
+            O_ub = T.alloc_shared((ROWS, D), accum_dtype)
+            m_ub = T.alloc_shared((ROWS,), accum_dtype)
+            l_ub = T.alloc_shared((ROWS,), accum_dtype)
+            alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
+            if split_kv or return_lse:
+                lse_ub = T.alloc_shared((ROWS,), accum_dtype)
+            T.annotate_buffer_versions(
+                {
+                    K_shared: 2,
+                    V_shared: 2,
+                    qk_acc_l0c: 2,
+                    pv_acc_l0c: 2,
+                    S_ub: 2,
+                    P_nz_ub: 2,
+                    alpha_ub: 3,
+                    O_tmp_ub: 2,
+                }
+            )
 
-                S_ub = T.alloc_shared((ROWS, BC), accum_dtype)
-                P_nz_ub = T.alloc_shared((ROWS + 1, BC), dtype)
-                T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
-                O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
-                O_ub = T.alloc_shared((ROWS, D), accum_dtype)
-                m_ub = T.alloc_shared((ROWS,), accum_dtype)
-                l_ub = T.alloc_shared((ROWS,), accum_dtype)
-                alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
-                old_m_ub = T.alloc_shared((ROWS,), accum_dtype)
-                row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
-                T.annotate_buffer_versions(
-                    {
-                        K_shared: 3,
-                        V_shared: 3,
-                        qk_acc_l0c: 2,
-                        pv_acc_l0c: 2,
-                        S_ub: 3,
-                        P_nz_ub: 2,
-                        alpha_ub: 3,
-                        O_tmp_ub: 2,
-                    }
-                )
+            if split_kv:
+                flat_begin = bx * TOTAL_TASKS // NUM_BLOCKS
+                flat_end = (bx + 1) * TOTAL_TASKS // NUM_BLOCKS
+                first_tile = flat_begin // NUM_KV_BLOCKS
+                tile_count = PARTIAL_SLOTS
+            else:
+                first_tile = bx * M_TILES_PER_BLOCK
+                tile_count = M_TILES_PER_BLOCK
 
-                for local_mt in T.serial(M_TILES_PER_BLOCK):
-                    mt = bx * M_TILES_PER_BLOCK + local_mt
+            for local_mt in T.serial(tile_count):
+                mt = first_tile + local_mt
+                if split_kv:
+                    kv_begin = T.max(flat_begin - mt * NUM_KV_BLOCKS, 0)
+                    kv_end = T.min(flat_end - mt * NUM_KV_BLOCKS, NUM_KV_BLOCKS)
+                else:
+                    kv_begin = 0
+                    kv_end = NUM_KV_BLOCKS
+                if not split_kv or kv_begin < kv_end:
                     T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
+
+                    T.copy(Q_shared, qk_b_l0)
 
                     init_m_l(m_ub, l_ub)
                     clear_O_ub(O_ub)
 
                     for kv in T.Pipelined(
-                        NUM_KV_BLOCKS,
+                        kv_end - kv_begin,
                         num_stages=PIPELINE_STAGES,
                         annotations={"enable_offset": True},
                     ):
-                        kv_step(
-                            kv,
+                        kv_query_lanes(
+                            kv_begin + kv,
                             K,
                             V,
-                            Q_shared,
                             K_shared,
                             V_shared,
                             P_shared,
@@ -474,17 +404,43 @@ def flash_attention_fwd(
                             m_ub,
                             l_ub,
                             alpha_ub,
-                            old_m_ub,
-                            row_sum_ub,
                         )
 
+                    out_tile = mt + bx if split_kv else mt
+                    if split_kv or return_lse:
+                        store_lse(out_tile, LSE, m_ub, l_ub, lse_ub)
                     if is_cast_out:
                         # Byte reinterpretation only: aliases O_ub, consumes no extra
                         # UB capacity or buffer versions.
                         O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
-                        finalize_cast(mt, O, O_ub, O_cast_ub, l_ub)
+                        finalize_cast(out_tile, O, O_ub, O_cast_ub, l_ub)
                     else:
-                        finalize_fp32(mt, O, O_ub, l_ub)
+                        finalize_fp32(out_tile, O, O_ub, l_ub)
+
+    if split_kv:
+
+        @T.prim_func
+        def partial(
+            Q: T.Buffer((q_len, D), dtype),
+            K: T.Buffer((kv_len, D), dtype),
+            V: T.Buffer((kv_len, D), dtype),
+            O: T.Buffer((PARTIAL_ROWS, D), accum_dtype),
+            LSE: T.Buffer((PARTIAL_ROWS,), accum_dtype),
+        ):
+            forward(Q, K, V, O, LSE)
+
+        return partial
+
+    if not return_lse:
+
+        @T.prim_func
+        def main(
+            Q: T.Buffer((q_len, D), dtype),
+            K: T.Buffer((kv_len, D), dtype),
+            V: T.Buffer((kv_len, D), dtype),
+            O: T.Buffer((q_len, D), out_dtype),
+        ):
+            forward(Q, K, V, O, O)
 
         return main
 
@@ -496,109 +452,139 @@ def flash_attention_fwd(
         O: T.Buffer((q_len, D), out_dtype),
         LSE: T.Buffer((q_len,), accum_dtype),
     ):
-        with T.Kernel(NUM_BLOCKS) as bx:
-            Q_shared = T.alloc_l1((BR, D), dtype)
-            K_shared = T.alloc_l1((BC, D), dtype)
-            V_shared = T.alloc_l1((D, BC), dtype)
-            P_shared = T.alloc_l1((BR, BC), dtype)
-
-            qk_a_l0 = T.alloc_l0a((BR, D), dtype)
-            qk_b_l0 = T.alloc_l0b((BC, D), dtype)
-            pv_a_l0 = T.alloc_l0a((BR, BC), dtype)
-            pv_b_l0 = T.alloc_l0b((D, BC), dtype)
-            qk_acc_l0c = T.alloc_l0c((BR, BC), accum_dtype)
-            pv_acc_l0c = T.alloc_l0c((BR, D), accum_dtype)
-
-            S_ub = T.alloc_shared((ROWS, BC), accum_dtype)
-            P_nz_ub = T.alloc_shared((ROWS + 1, BC), dtype)
-            T.annotate_layout({P_nz_ub: make_ascend_compact_nz_layout(P_nz_ub)})
-            O_tmp_ub = T.alloc_shared((ROWS, D), accum_dtype)
-            O_ub = T.alloc_shared((ROWS, D), accum_dtype)
-            m_ub = T.alloc_shared((ROWS,), accum_dtype)
-            l_ub = T.alloc_shared((ROWS,), accum_dtype)
-            alpha_ub = T.alloc_shared((ROWS,), accum_dtype)
-            old_m_ub = T.alloc_shared((ROWS,), accum_dtype)
-            row_sum_ub = T.alloc_shared((ROWS,), accum_dtype)
-            T.annotate_buffer_versions(
-                {
-                    K_shared: 3,
-                    V_shared: 3,
-                    qk_acc_l0c: 2,
-                    pv_acc_l0c: 2,
-                    S_ub: 3,
-                    P_nz_ub: 2,
-                    alpha_ub: 3,
-                    O_tmp_ub: 2,
-                }
-            )
-
-            for local_mt in T.serial(M_TILES_PER_BLOCK):
-                mt = bx * M_TILES_PER_BLOCK + local_mt
-                T.copy(Q[mt * BR : (mt + 1) * BR, 0:D], Q_shared[0:BR, 0:D])
-
-                init_m_l(m_ub, l_ub)
-                clear_O_ub(O_ub)
-
-                for kv in T.Pipelined(
-                    NUM_KV_BLOCKS,
-                    num_stages=PIPELINE_STAGES,
-                    annotations={"enable_offset": True},
-                ):
-                    kv_step(
-                        kv,
-                        K,
-                        V,
-                        Q_shared,
-                        K_shared,
-                        V_shared,
-                        P_shared,
-                        qk_a_l0,
-                        qk_b_l0,
-                        pv_a_l0,
-                        pv_b_l0,
-                        qk_acc_l0c,
-                        pv_acc_l0c,
-                        S_ub,
-                        P_nz_ub,
-                        O_tmp_ub,
-                        O_ub,
-                        m_ub,
-                        l_ub,
-                        alpha_ub,
-                        old_m_ub,
-                        row_sum_ub,
-                    )
-
-                store_lse(mt, LSE, m_ub, l_ub, row_sum_ub)
-                if is_cast_out:
-                    O_cast_ub = T.view(O_ub, (ROWS * 2, D), dtype=out_dtype)
-                    finalize_cast(mt, O, O_ub, O_cast_ub, l_ub)
-                else:
-                    finalize_fp32(mt, O, O_ub, l_ub)
+        forward(Q, K, V, O, LSE)
 
     return main_with_lse
 
 
 # ---------------------------------------------------------------------------
 # 2. MHA 封装与 torch 参考实现
-#    基于 fork example_mha.py, 把 q_len / kv_len / out_dtype / num_blocks
-#    显式参数化 (规格由用例表承载); fork 原始封装 mha(D, SEQ_LEN=4096)
-#    等价于 mha(D_val, q_len=SEQ_LEN, kv_len=SEQ_LEN)。
+#    基于 fork example_mha.py: _merge_partials 逐字复制; compile_mha 在
+#    fork 原始签名 (q_len, kv_len, *, num_blocks) 基础上仅扩展 out_dtype
+#    参数 (用例表规格承载; fork / PR DenseMHAFwdOp 固定 out_dtype="float32",
+#    split-KV 路径 kernel 侧仅支持 fp32 输出, 非 fp32 用例自动只走 direct)。
+#    fork 原始封装 mha(D, SEQ_LEN=4096) 等价于 compile_mha(4096, 4096)。
 # ---------------------------------------------------------------------------
 
-def mha(D_val=128, q_len=None, kv_len=None, out_dtype="float32", num_blocks=None):
-    """MHA 封装: q_len/kv_len 传 None 时使用动态符号 (一次编译多 shape 复用)."""
-    if q_len is None:
-        q_len = T.dynamic("q_len")
-    if kv_len is None:
-        kv_len = T.dynamic("kv_len")
-    return flash_attention_fwd(
-        q_len=q_len,
-        kv_len=kv_len,
-        head_dim=D_val,
-        out_dtype=out_dtype,
-        num_blocks=num_blocks,
-    )
+
+def _merge_partials(q_len, kv_len, cores):
+    S = T.simd
+    rows, dim, tile = 64, 128, 128
+    q_tiles = T.ceildiv(q_len, tile)
+    kv_tiles = kv_len // tile
+    tasks = q_tiles * kv_tiles
+    # The binder cannot recover q_len from the padded workspace extent.
+    partial_rows = T.dynamic("partial_rows") if not isinstance(q_len, int) else (q_tiles + cores - 1) * tile
+
+    @T.prim_func
+    def merge(
+        P: T.Buffer((partial_rows, dim), "float32"),
+        LSE: T.Buffer((partial_rows,), "float32"),
+        K: T.Buffer((kv_len, dim), "bfloat16"),
+        O: T.Buffer((q_len, dim), "float32"),
+    ):
+        with T.Kernel(T.ceildiv(q_len, rows)) as bx:
+            accum = T.alloc_shared((rows, dim), "float32")
+            part = T.alloc_shared((rows, dim), "float32")
+            merged_lse = T.alloc_shared((rows,), "float32")
+            part_lse = T.alloc_shared((rows,), "float32")
+            mt = bx // 2
+            first = ((mt * kv_tiles + 1) * cores - 1) // tasks
+            last = ((mt + 1) * kv_tiles * cores - 1) // tasks
+            start = (mt + first) * tile + bx % 2 * rows
+            T.copy(P[start : start + rows, 0:dim], accum)
+            # Each core owns at least one Q tile's worth of KV blocks, so
+            # a tile can span at most two consecutive cores.
+            if first != last:
+                step = start + tile
+                T.copy(P[step : step + rows, 0:dim], part)
+                T.copy(LSE[start : start + rows], merged_lse)
+                T.copy(LSE[step : step + rows], part_lse)
+                with T.SimdVF():
+                    mask = S.pset(32)
+                    a = S.vld(merged_lse[0])
+                    b = S.vld(part_lse[0])
+                    common = S.vmax(a, b, mask)
+                    wa = S.vexpdif(a, common, mask)
+                    wb = S.vexpdif(b, common, mask)
+                    S.vsts(part_lse[0], S.vdiv(wb, S.vadd(wa, wb, mask), mask), mask)
+                    S.mem_bar("VST_VLD")
+                    for r in range(rows):
+                        weight = S.vld(part_lse[r], "BRC_B32")
+                        for c in range(0, dim, rows):
+                            previous = S.vld(accum[r, c])
+                            delta = S.vsub(S.vld(part[r, c]), previous, mask)
+                            S.vsts(accum[r, c], S.vadd(previous, S.vmul(weight, delta, mask), mask), mask)
+            T.copy(accum, O[bx * rows : (bx + 1) * rows, 0:dim])
+
+    return merge
+
+
+def compile_mha(q_len=None, kv_len=None, *, num_blocks=None, num_stages=2, out_dtype="float32"):
+    """Build a launcher with a direct path and a balanced split-KV path.
+
+    [PR #42 2b8f419 口径] 静态 q_len/kv_len 必须 128 对齐 (非对齐走动态编译);
+    num_stages 可调 (默认 2); split 判定含 Q 尾部; launch_cores 在
+    q_tiles >= cores 时固定核数。out_dtype 为本测试框架的参数化扩展
+    (上游固定 float32; split 路径仅支持 fp32)。
+    """
+    # [PR 6af01a1 口径] -fno-jump-tables: stages=2 流水线下 AutoSchedule 生成的
+    # jump table 标量跳转在本环境 aicore 崩溃 ("The scalar instruction is
+    # abnormal", bisect 复现; stages=3 亦可绕过, 见 git 历史 155ca9b); 上游
+    # PR #157 后续 commit 用设备编译标志根治, forward/merge 共用。
+    if q_len is not None and (q_len <= 0 or q_len % 128):
+        raise ValueError("Static Q length must be a positive multiple of 128.")
+    if kv_len is not None and (kv_len <= 0 or kv_len % 128):
+        raise ValueError("Static KV length must be a positive multiple of 128.")
+    pass_configs = {
+        tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+        tilelang.PassConfigKey.TL_DEVICE_COMPILE_FLAGS: ["-fno-jump-tables"],
+    }
+    q_dim = T.dynamic("q_len") if q_len is None else q_len
+    kv_dim = T.dynamic("kv_len") if kv_len is None else kv_len
+
+    @lru_cache(maxsize=None)
+    def compile_path(cores, split):
+        program = flash_attention_fwd(
+            q_dim,
+            kv_dim,
+            out_dtype=out_dtype,
+            num_blocks=cores,
+            tiling=FwdTiling(num_stages=num_stages),
+            split_kv=split,
+        )
+        forward = tilelang.compile(program, out_idx=None if split else -1, pass_configs=pass_configs)
+        merge = tilelang.compile(_merge_partials(q_dim, kv_dim, cores), pass_configs=pass_configs) if split else None
+        return forward, merge
+
+    def run(Q, K, V):
+        if Q.shape[0] <= 0 or (q_len is not None and Q.shape[0] != q_len):
+            raise ValueError("Q length must be positive and match the static length when specified.")
+        if K.shape[0] <= 0 or K.shape[0] % 128 or (kv_len is not None and K.shape[0] != kv_len):
+            raise ValueError("KV length must be a positive multiple of 128 and match the static length when specified.")
+        q_tiles = (Q.shape[0] + 127) // 128
+        cores = num_blocks if num_blocks is not None else torch.npu.get_device_properties(Q.device.index).cube_core_num
+        if cores < 1:
+            raise ValueError("num_blocks must be positive")
+        # [PR #42] split = Q 尾部或 tiles 不均; 框架扩展: split 路径仅 fp32 输出
+        split = (
+            q_tiles > cores and (Q.shape[0] % 128 != 0 or q_tiles % cores != 0)
+            and out_dtype == "float32"
+        )
+        launch_cores = cores if split or q_tiles >= cores else None
+        forward, merge = compile_path(launch_cores, split)
+        if merge is None:
+            return forward(Q, K, V)
+
+        partial_rows = (q_tiles + cores - 1) * 128
+        partial = torch.empty((partial_rows, Q.shape[1]), dtype=torch.float32, device=Q.device)
+        lse = torch.empty((partial_rows,), dtype=torch.float32, device=Q.device)
+        forward(Q, K, V, partial, lse)
+        output = torch.empty(Q.shape, dtype=torch.float32, device=Q.device)
+        merge(partial, lse, K, output)
+        return output
+
+    return run
 
 
 def ref_program(Q, K, V):
@@ -617,13 +603,15 @@ def ref_program(Q, K, V):
 #        dynamic            默认 False; True 时用 T.dynamic 编译一次,
 #                           shapes 中各 shape 共用同一 kernel
 #        shapes             [(q_len, kv_len), ...], 至少 1 组;
-#                           动态模式 q_len 可非 128 对齐, kv_len 必须对齐;
-#                           静态模式两者均须 128 对齐
-#        out_dtype          输出类型, 默认 float32 (规格 O 为 FP32),
-#                           可选 bfloat16 / float16
-#        num_blocks         核数划分, 默认 None (每 core 一个 M tile;
-#                           M tiles=28 的 shape 天然用满 28 核);
-#                           显式指定要求静态且整除 M tiles
+#                           kv_len 必须 128 对齐 (动态/静态均要求);
+#                           静态模式按测试规格仍要求 q_len 128 对齐
+#                           (新 kernel 已支持静态非对齐 clamp, 但规格约定
+#                           非对齐 sq 走动态, 与 PR DenseMHAFwdOp 策略一致)
+#        out_dtype          输出类型, 默认 float32 (规格 O 为 FP32, PR 契约),
+#                           可选 bfloat16 / float16 (仅 direct 路径)
+#        num_blocks         核数划分, 默认 None (运行时取 cube_core_num;
+#                           split-KV 路径自动按任务均分 + LSE 合并);
+#                           显式指定要求静态且 (非 split 时) 整除 M tiles
 #        rtol / atol        精度容差, 默认 5e-2 (MHA 规格)
 #        seed               随机数据种子, 默认 42
 #        perf               是否纳入性能用例, 默认 False
@@ -659,7 +647,8 @@ MHA_CASES = [
     dict(dynamic=True, shapes=[(4096, 128), (4097, 128), (4097, 256)]),
     # -- 动态: 单 shape 独立用例 (每条 perf 输出一行, 汇总表逐点可对齐;
     #    动态编译缓存键与 shape 无关, 拆分不增加编译次数) --
-    dict(dynamic=True, shapes=[(4097, 4096)], perf=True),        # 非对齐 sq
+    dict(dynamic=True, shapes=[(4097, 4096)], perf=True),        # 非对齐 sq (split-KV 路径)
+    dict(dynamic=True, shapes=[(4097, 256)], perf=True),         # 尾部 direct (PR q-tail-direct: kv<=256 不值得 split)
     dict(dynamic=True, shapes=[(8192, 16384)], perf=True),       # sq<T 非方阵 (flash_attn 基准镜像)
     dict(dynamic=True, shapes=[(16384, 8192)], perf=True),       # sq>T 非方阵
     dict(dynamic=True, shapes=[(4096, 65536)]),
@@ -704,9 +693,12 @@ def validate_case(cfg: dict) -> None:
                 f"[{tag}] kv_len={kv_len} 必须能被 block_kv={BLOCK_KV} 整除 (动态/静态均要求)"
             )
         if not dynamic and q_len % BLOCK_Q != 0:
+            # 新 kernel 静态编译已支持非对齐 q_len (clamp + 零填充),
+            # 但测试规格约定非对齐 sq 走动态路径 (与 PR DenseMHAFwdOp
+            # 运行时策略一致: q%128!=0 → 动态编译)。
             raise ValueError(
-                f"[{tag}] 静态模式 q_len={q_len} 必须能被 block_q={BLOCK_Q} 整除 "
-                f"(动态模式 dynamic=True 才允许非对齐 q_len)"
+                f"[{tag}] 静态模式 q_len={q_len} 按测试规格要求 128 对齐 "
+                f"(非对齐 sq 请用 dynamic=True 走动态编译路径)"
             )
         if not SQ_MIN <= q_len <= SQ_MAX:
             raise ValueError(
@@ -737,7 +729,13 @@ _KERNEL_CACHE = {}
 
 
 def build_mha_kernel(cfg: dict, q_len: int, kv_len: int):
-    """编译 (并缓存) kernel; 动态模式整个 case 共用一个 kernel, 静态按 shape 缓存."""
+    """构建 (并缓存) MHA launcher; 动态模式整个 case 共用一个 launcher,
+    静态按 shape 缓存。
+
+    返回的 run(Q, K, V) 内部自动选择 direct / split-KV 路径 (对齐上游
+    compile_mha 调度: q_tiles > cores 且不整除且 kv_len > 256 且 fp32 输出
+    时 split), 调用方 (correctness / perf / baseline) 无感知。
+    """
     dynamic = bool(cfg.get("dynamic", False))
     out_dtype = cfg.get("out_dtype", "float32")
     nb = cfg.get("num_blocks")
@@ -754,17 +752,11 @@ def build_mha_kernel(cfg: dict, q_len: int, kv_len: int):
             f"[compile] {_case_id(cfg)} 编译 shape: q_len={q_len}, kv_len={kv_len}"
             f"{' (dynamic, 一次编译多 shape 复用)' if dynamic else ''}, num_blocks={nb} ...",
         )
-        func = mha(
-            D_val=128,
-            q_len=None if dynamic else q_len,
-            kv_len=None if dynamic else kv_len,
-            out_dtype=out_dtype,
+        _KERNEL_CACHE[key] = compile_mha(
+            None if dynamic else q_len,
+            None if dynamic else kv_len,
             num_blocks=nb,
-        )
-        _KERNEL_CACHE[key] = tilelang.compile(
-            func,
-            out_idx=-1,
-            pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True},
+            out_dtype=out_dtype,
         )
     return _KERNEL_CACHE[key]
 

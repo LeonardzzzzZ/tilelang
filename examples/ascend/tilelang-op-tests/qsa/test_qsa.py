@@ -9,6 +9,8 @@
     - 正确性用例:    test_qsa.py (整合进本文件 §5)
     - 性能口径:      run.py (msprof, 30 预热 / 20 重复, useful TFLOPS)
     仓库地址: https://github.com/voidLitchi/tilelang/tree/qsa-exp-test/examples/ascend/qsa
+    2026-12-09 kernel 更新: yangsichan/tilelang-asc PR #30 commit 944bcdb
+    (动态 tiles 计数 / L2 cache hints / 4-slot VALID / 无效 chunk 跳过, 接口不变)
 
 说明
     QSA 是 Qwen3.8-Flash-Next 的固定稀疏 GQA 契约: 每 query 按 4-token 稀疏
