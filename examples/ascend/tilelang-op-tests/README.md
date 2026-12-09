@@ -38,6 +38,10 @@ tilelang-op-tests/
 │   ├── example_prefill.py  # Prefill 输入/参考/校验
 │   ├── example_decode.py   # Decode 输入/参考/校验 (FP8/FP4 cache)
 │   └── test_mla.py         # 集成 pytest: prefill + decode 正确性 + 性能
+├── flashmla/               # FlashMLA bwd (fused sparse attention backward) 算子
+│   ├── kernel_bwd.py       # Backward kernel (逐字复制, sparse_attention_bwd)
+│   ├── test_flashmla_bwd.py        # 集成 pytest: 正确性 + 性能
+│   └── test_flashmla_bwd_baseline.py  # 性能对标 ops sparse_flash_mla_grad
 ├── dsa/                    # DSA (GLM DSA, DeepSeek Sparse Attention) 算子
 │   ├── test_dsa.py         # 自包含 pytest 脚本 (稀疏注意力, 含 SIMD mask 探针)
 │   ├── test_dsa_gbsa_baseline.py       # GBSA 性能基准 (TND, CANN 9.2.0 实测可用)
@@ -401,7 +405,42 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | Decode 专项(契约回归,规格外) | 变长 topk_length(零长度行)、全无效索引 |
 | 性能 | prefill 4 条(1 correctness perf + 3 专用)+ decode 3 条 |
 
-### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA)
+## FlashMLA bwd 算子说明(flashmla)
+
+- kernel 实现来自 [yangsichan/tilelang-asc PR #36](https://github.com/yangsichan/tilelang-asc/pull/36)
+  (buaazhangs:flashmla_bwd @ 8b69159),`flashmla/kernel_bwd.py` 为逐字平铺
+  (`sparse_attention_bwd`:单 MixedKernel 融合 Δ 预处理 + 5-GEMM 反向循环 +
+  SyncAll 屏障 + dKV FP32→BF16 转换)。**独立于 `mla/` 目录,两者无关联**。
+- 契约(用户规格):`H=64`、`H_kv=1`、`D=512`、`scaling=1/sqrt(512)`、无独立
+  causal(因果与无效位置由 Indices 控制)、`sink=True`;`nq/nk ∈ [1, 64k]` 无整除
+  约束(支持非对齐如 4017),`topk ∈ [64, 2048]` 且 `%64==0`;Q/KV/O/dO/dQ/dKV
+  BF16,LSE/Sink/Delta/dSink FP32,Indices INT32(-1 无效)。
+- 调用层 3 个 workspace:`Delta [nq,64]`、`LSE_tot [nq,64]`、`dKV_accum [nk,512]`
+  (atomic 累积,计时口径含清零,对齐 PR example)。
+- **core_count 适配**:上游默认 36(950DT),测试运行时取
+  `cube_core_num` 自动适配(28 核卡传 28)。
+- 精度(逐元素 `|out-ref| <= atol + rtol*|ref|`,分块 FP32 参考,对齐 PR):
+  dQ/dKV `atol=rtol=3e-2`(BF16),dSink `1e-2`(FP32);`nq > 4096` 冒烟
+  (跑通 + 有限性,参考 CPU 分钟级 — 对齐 PR check 阈值)。
+- 性能:`do_bench(msprof_detail, 5/10)`(PR example 口径),`PERF_ROUNDS`
+  多轮中位数;`TFLOPS = 5*2*nq*64*topk*512`(5 GEMM,PR 口径)。
+- PR 实测参考(950DT,486.6 TFLOPS 峰值):4096×4096 topk=640 → 2257us /
+  380.6 TFLOPS / 78.2% MFU(vs ops 5257us,2.33x);topk=2048 → 85% MFU。
+
+### 用例分布(flashmla)
+
+> 13 correctness + 9 perf;`nq=nk` 建议值系列(2048~32768, topk=640)+
+> topk 覆盖(64/128/2048)+ 非对齐(4017×4019)+ 非方阵(nq<nk / nq>nk)+
+> PR 回归边界(全无效行 / nb=1 / nq<core_count)。
+
+| 分组 | case |
+|---|---|
+| PR 回归边界 | `q65-k95-t128_allinv`(全无效行)、`q65-k128-t64`(nb=1)、`q4-k128-t128`(nq<core_count) |
+| 规格主 shape | `q2048/4096/8192/16384/32768-k同-t640`(nq=nk 建议值系列,perf) |
+| topk 覆盖 | `q4096-k4096-t128`(小 topk)、`q4096-k4096-t2048`(上界,perf) |
+| 非对齐/非方阵 | `q4017-k4019-t640`(perf)、`q4096-k8192-t2048`(nq<nk,perf)、`q16384-k8192-t640`(nq>nk) |
+
+### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA / FlashMLA)
 
 | 算子 | 基准脚本 | 对标算子 | 状态 |
 |---|---|---|---|
@@ -412,6 +451,7 @@ pytest standalone/simd/test_simd_pset_general.py -v           # 独立单算子�
 | DSA | `dsa/test_dsa_gbsa_baseline.py` | `cann_ops_transformer.ops.generic_block_sparse_attention` (GBSA) | ✅ 可用(4+4 条用例) |
 | mHC | `mhc/test_mhc_baseline.py` | ops-transformer **experimental/mhc**(`mhc_pre_ext`/`mhc_post_ext`/`mhc_res_ext`) | ⚠️ 需编译安装 vendor(2 条用例) |
 | MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` (AscendC SparseFlashMla) | ✅ 可用(10 条用例: prefill 5 + decode 5, 不支持平台优雅 skip) |
+| FlashMLA bwd | `flashmla/test_flashmla_bwd_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla_grad` (AscendC SparseFlashMlaGrad) | 🔶 ops 接口签名动态适配(首次运行输出 probe 诊断);4 条用例(PR 对标核心点) |
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、H=1、同 seed 同输入、
   `softmax_scale=1/sqrt(D)`、`mask_mode=0` 全量注意力),双侧对齐 tilelang MHA 单头

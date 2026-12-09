@@ -205,11 +205,22 @@ example_gemm.py:74 同款) + 已知缺陷直接 FAIL 1 条
 python -m pytest standalone/l0alloc/test_alloc_l1_general.py -v
 ```
 
-注意: **L1→GM 回读受支持** (普通共享 buffer, 标准 DMA), IR kernel 保留
-GM→L1→GM 全链 (与 L0A/L0B 不同); L1 直传 `T.gemm` 是官方规范写法
-(example_gemm.py); uint64/int64/bool 仅 IR 层 (lower + 源码断言), 不建 NPU
-张量, 避开 aclnn 的 DT_UINT32/EZ1001 支持缺口。容量负向走显式放置守卫, 与
-L0A/L0B/L0C 约定一致 (见文件头)。
+注意 (2026-12-08 开发确认拷贝矩阵后定稿, GM→L1 为用户补漏确认): **T.copy
+支持路径为 L1→L0A/B、L1→L0A/B_MX、L0C→GM、L0C→UB、UB→L1、GM→L1、
+GM→UB、UB→GM——L1→UB 不支持**。
+本文件消费链定型为 **GM→L1→L0A 单向 staging** (l0a/l0b 文件同款, 全 dtype
+服务器全绿), L1 数据出口只有 L1→L0A/B (读出需经 gemm→L0C); 大 shape 因
+L0A 64 KiB 上限按行切片。此前两条路线均出契约: L1→GM 直拷撞
+`MarkScalarDcacheBypass` (向量值 store 未实现); L1→UB→GM 诱发 "outside VF
+blocks cannot convert vector type uint8x8/int16x4" (**伪 codegen 缺口,
+诊断已撤回**——l0a 文件 2-D 全 dtype 含 8/16-bit 全绿证明与 dtype/维度
+无关)。**L1 超载缺陷已修**
+(超尺寸 L1 现在会被 lower 拒绝, `test_defect_l1_over_capacity_not_rejected`
+转绿转守护)。此前 20 条 #4054 失败的上游修复已合入确认 (本文件全程裸
+lower 无 workaround)。L1 直传 `T.gemm` 是官方规范写法 (example_gemm.py,
+runtime_gemm 实测过); uint64/int64/bool 仅 IR 层 (lower + 源码断言), 不建
+NPU 张量, 避开 aclnn 的 DT_UINT32/EZ1001 支持缺口。容量负向走显式放置
+守卫, 与 L0A/L0B/L0C 约定一致 (见文件头)。
 
 ## l0alloc/test_alloc_local_general.py
 

@@ -15,22 +15,37 @@ A/B 操作数或作 GM→L0 中转。
 
 容量守卫说明（同 L0A/L0B/L0C 的版本行为）
 ------------------------------------
-本版本上「超尺寸 L1」不会自动报错：``alloc_l1``（allocate.py:27）只
-sblock_alloc_buffer，无前端尺寸检查；buffer_addresses 的 ``address < capacity``
-只查放置**起始地址**，单个超大 buffer 从地址 0 起放即静默通过。唯一确定性触发
-容量守护的路径是显式 ``T.annotate_buffer_addresses`` 把放置地址设到容量之外 →
-ValueError("…must be below the capacity", annotations.py:92)。超载是否被自然
-拒绝由 ``test_defect_l1_over_capacity_not_rejected`` 直接断言（不豁免）：当前若
-不报错则直接 FAIL。
+历史行为：本版本前「超尺寸 L1」不自动报错（``alloc_l1`` 前端无检查；
+buffer_addresses 只查放置**起始地址**）。**2026-12-08 实测：超载 L1 现在
+会被 lower 拒绝（capacity 类异常），旧缺口已修复**——
+``test_defect_l1_over_capacity_not_rejected`` 随之转绿并转为回归守护。
+显式放置守卫（``T.annotate_buffer_addresses`` 越界 → ValueError,
+annotations.py:92）仍作为确定性负向用例保留。
 
-官方布局锚点（tilelang-asc 快照 + 社区主仓）：
+官方布局锚点（tilelang-asc 快照 + 社区主仓 + 开发确认的拷贝矩阵）：
 - ``alloc_l1`` 前端无容量检查（只 sblock_alloc_buffer）。
-- **L1→GM 回读受支持**（普通共享 buffer，GM↔L1 标准 DMA），IR kernel 保留
-  GM→L1→GM 全链（与 L0A/L0B 不同——它们没有 GM 回读路径）。
+- **T.copy 支持矩阵（2026-12-08 开发确认，GM→L1 为补漏确认）**：L1→L0A/B、
+  L1→L0A/B_MX、L0C→GM、L0C→UB、UB→L1、**GM→L1**、GM→UB、UB→GM。
+  **L1→UB 不在支持矩阵内**——
+  本文件的消费链最终定型为 **GM→L1→L0A 单向 staging**（l0a/l0b 文件同款
+  结构，全 dtype 服务器全绿），L1 数据出口只有 L1→L0A/B（读出需经 gemm
+  →L0C）。此前两条路线均为出契约：L1→GM 直拷撞 ``MarkScalarDcacheBypass``
+  （mark_scalar_dcache_bypass.cc:142 向量值 store 未实现，64 位 dtype 向量
+  宽 1 不受影响）；L1→UB→GM 两跳则诱发"outside VF blocks cannot convert
+  vector type uint8x8/int16x4"（**伪 codegen 缺口，已撤回诊断**——l0a
+  文件 2-D (16,16) 全 dtype 含 8/16-bit 的 GM→L1→L0A 全绿证明与 dtype/
+  维度无关，是路径本身出契约）。大 shape 因 L0A 64 KiB 上限按行切片消费。
 - **L1 直传 gemm 是官方写法**：example_gemm.py 用 ``T.gemm(x_l1, w_l1, res,
   transpose_B=True)``；不需要显式 L0A/L0B staging（两条路径都有效）。
 - dtype 表含 uint64/int64/bool 全 14 种——仅 IR 层（lower + 源码断言，不建
   NPU 张量），避开 aclnn 的 DT_UINT32/EZ1001 支持缺口。
+
+上游 #4054（已解决，2026-12-08 复跑确认）
+------------------------------------------
+此前本文件 20 条 IR 用例的 GM↔L1 拷贝曾触发 #4054（SIMT 布局规划器缺
+TargetContext，target.cc:219）；上游修复合入后 #4054 消失，pipeline 前进到
+下一站才暴露上述 MarkScalarDcacheBypass 缺口（本文件全程保持裸 lower，
+从未加过 workaround）。
 
 运行方式（独立执行，不进入仓库回归清单 testcases.txt）
 --------
@@ -62,6 +77,22 @@ def _npu_available() -> bool:
 # L1 容量：512 KiB。
 _L1_BYTES = 512 * 1024
 
+# L0A 容量：64 KiB（消费链 L1→L0A 的切片上限）。
+_L0A_BYTES = 64 * 1024
+
+# dtype 位宽（字节/元素），用于按行估算切片。
+_ELEM_BITS = {
+    "uint8": 8, "int8": 8, "uint16": 16, "int16": 16, "uint32": 32,
+    "int32": 32, "uint64": 64, "int64": 64, "float16": 16, "float32": 32,
+    "bfloat16": 16, "float8_e4m3fn": 8, "float8_e5m2": 8, "bool": 8,
+}
+
+
+def _l0a_rows(shape, dtype):
+    """L1→L0A 消费切片的行数：不超过 L0A 64 KiB，小 shape 全量。"""
+    per_row = shape[1] * _ELEM_BITS[dtype] // 8
+    return min(shape[0], max(1, _L0A_BYTES // per_row))
+
 # 规格支持表：L1 为通用共享 buffer，整张 14 种（IR 层 only）。
 _DTYPES = [
     "uint8", "int8", "uint16", "int16", "uint32", "int32",
@@ -82,6 +113,7 @@ class AllocCase:
 
 CASES = [
     # ---- dtype 泛化（IR 层：L1 接受整张支持表，含 uint64/int64/bool）----
+    # 2-D 形状，消费链 GM→L1→L0A（l0a 文件同款全绿结构，见文件头拷贝矩阵）。
     *[AllocCase(f"dtype_{d}", "ir", (16, 16), d) for d in _DTYPES],
 
     # ---- shape 泛化（IR 层）----
@@ -105,13 +137,22 @@ CASES = [
 # ---------------------------------------------------------------------------
 
 def _ir_kernel(shape, dtype):
-    """GM→L1→GM 全链。L1→GM 回读受支持（普通共享 buffer，标准 DMA）。"""
+    """GM→L1→L0A 单向 staging（l0a/l0b 文件同款，全 dtype 服务器全绿）。
+
+    T.copy 支持矩阵（2026-12-08 开发确认）：L1→L0A/B、L1→L0A/B_MX、
+    L0C→GM、L0C→UB、UB→L1、GM→UB、UB→GM——**L1→UB 不支持**（此前用过的
+    L1→UB→GM 两跳与 L1→GM 直拷均出契约，前者诱发伪 codegen 缺口、后者撞
+    MarkScalarDcacheBypass）。L1 出口只有 L1→L0A/B。大 shape 因 L0A 64 KiB
+    上限按行切片消费（切片保持 L1 分配活跃）。"""
+    rows = _l0a_rows(shape, dtype)
+
     @T.prim_func
-    def kernel(A: T.Tensor(shape, dtype), B: T.Tensor(shape, dtype)):
+    def kernel(A: T.Tensor(shape, dtype)):
         with T.Kernel(1):
             l1 = T.alloc_l1(shape, dtype)
+            l0 = T.alloc_l0a((rows, shape[1]), dtype)
             T.copy(A, l1)
-            T.copy(l1, B)
+            T.copy(l1[:rows, :], l0)
 
     return kernel
 
@@ -120,13 +161,16 @@ def _placed_ir_kernel(shape, dtype, l1_address):
     """显式放置 L1 到指定字节地址；地址 >= 容量(524288) 时
     T.annotate_buffer_addresses 抛 ValueError（annotations.py:92）。
     异常在 @T.prim_func 即时求值阶段抛出，lower 不会执行到。"""
+    rows = _l0a_rows(shape, dtype)
+
     @T.prim_func
-    def kernel(A: T.Tensor(shape, dtype), B: T.Tensor(shape, dtype)):
+    def kernel(A: T.Tensor(shape, dtype)):
         with T.Kernel(1):
             l1 = T.alloc_l1(shape, dtype)
             T.annotate_buffer_addresses({l1: l1_address})
+            l0 = T.alloc_l0a((rows, shape[1]), dtype)
             T.copy(A, l1)
-            T.copy(l1, B)
+            T.copy(l1[:rows, :], l0)
 
     return kernel
 
@@ -194,13 +238,11 @@ def test_alloc_l1_general(case):
 
 
 # ---------------------------------------------------------------------------
-# 已知缺陷（直接 FAIL，不 xfail 豁免）：待上游修复
+# 已关闭的缺陷（2026-12-08 实测转绿，用例转为回归守护；名称保留历史语义）
 # ---------------------------------------------------------------------------
-# (1024,1024) fp16 L1 = 2 MiB > 512 KiB 容量。本版本 L1 分配超载静默通过
-# （alloc_l1 无前端尺寸检查；buffer_addresses 只查放置起始地址，含 GM→L1→GM
-# 全链带回读也一样）。对照同模块 alloc_ss 的前端尺寸检查与 UB merge 的字节
-# 容量检查，L1 缺同等守卫，执行时会越界写入 512 KiB 物理区。当前实现不报错 →
-# 本用例直接 FAIL；上游补上尺寸检查后转 PASS。
+# (1024,1024) fp16 L1 = 2 MiB > 512 KiB 容量。旧版本静默通过（本文件曾以
+# 直接 FAIL 留档）；当前版本 lower 会抛 capacity 类异常（上游补上了尺寸
+# 拒绝）→ 本用例 PASS。保留断言“超载必须报错”作为回归守护，上游退化即红。
 
 def test_defect_l1_over_capacity_not_rejected():
     fn = _ir_kernel((1024, 1024), "float16")  # L1 = 2 MiB > 512 KiB

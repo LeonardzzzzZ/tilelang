@@ -146,6 +146,8 @@ def install():
         layout,
         make_ascend_compact_nz_layout=lambda x: x,
         make_ascend_major_k_layout=lambda x: x,
+        make_ascend_l0c_layout=lambda x: x,
+        make_ascend_major_mn_layout=lambda x: x,
     )
     profiler, _ = _ensure_module("tilelang.profiler")
     _set_default(profiler, do_bench=lambda *a, **k: None)
