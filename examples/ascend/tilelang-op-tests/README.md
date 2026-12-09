@@ -43,6 +43,12 @@ tilelang-op-tests/
 │   ├── test_flashmla_bwd.py        # 集成 pytest: 正确性 + 性能
 │   ├── test_flashmla_bwd_baseline.py  # 性能对标 ops sparse_flash_mla_grad (冷 L2 口径)
 │   └── test_flashmla_bwd_baseline_dobench.py  # 同对标 do_bench 口径副本 (与主测试 perf 同构)
+├── rmsnorm/                # RMSNorm (BF16 fwd + bwd) 算子
+│   ├── kernel.py           # fwd/bwd SIMD kernel (逐字, @tilelang.jit 直调)
+│   ├── rmsnorm_op.py       # Host launchers (PR 原名 rmsnorm.py, 平铺防目录同名阴影改名)
+│   ├── reference.py        # FP32 PyTorch 参考 (autograd, 逐字)
+│   ├── test_rmsnorm.py     # 集成 pytest: fwd/bwd 正确性 + fwd/bwd 性能
+│   └── test_rmsnorm_baseline.py  # 性能对标 CANN RMSNorm/RMSNormGrad (探测式)
 ├── dsa/                    # DSA (GLM DSA, DeepSeek Sparse Attention) 算子
 │   ├── test_dsa.py         # 自包含 pytest 脚本 (稀疏注意力, 含 SIMD mask 探针)
 │   ├── test_dsa_gbsa_baseline.py       # GBSA 性能基准 (TND, CANN 9.2.0 实测可用)
@@ -164,6 +170,10 @@ pytest mhc/test_mhc.py -v -s                # mHC 全部用例 (路由 + 正确�
 pytest mhc/test_mhc.py -v -k "routing"      # CPU 路由测试 (无需 NPU)
 pytest mhc/test_mhc.py -v -k "not perf"     # 跳过性能用例
 
+pytest rmsnorm/test_rmsnorm.py -v -s                  # RMSNorm 全部 (fwd+bwd 正确性 + 性能)
+pytest rmsnorm/test_rmsnorm.py -v -k "not perf"        # 跳过性能
+pytest rmsnorm/test_rmsnorm.py -v -k "fwd_perf"        # 只跑 fwd 性能
+pytest rmsnorm/test_rmsnorm_baseline.py -v -s          # RMSNorm vs CANN (RMSNormForward/Grad)
 pytest flashmla/test_flashmla_bwd.py -v -s            # FlashMLA bwd 全部 (正确性 + 性能)
 pytest flashmla/test_flashmla_bwd.py -v -k "not perf" # 跳过性能
 pytest flashmla/test_flashmla_bwd.py -v -k "q4096"    # 按 shape 过滤
@@ -220,6 +230,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | mHC | —(仅全局) | `MHC_ASSERT_FASTER` | `MHC_BASELINE=0` | — |
 | FlashMLA bwd(冷 L2) | —(仅全局) | —(仅全局) | `FLASHMLA_GRAD_BASELINE=0` | 对标侧为冷 L2 核函数计时(不经 do_bench,backend 变量仅影响主测试) |
 | FlashMLA bwd(do_bench) | —(仅全局) | —(仅全局) | `FLASHMLA_GRAD_DOBENCH_BASELINE=0` | 双侧 do_bench 全核口径,TL fn 与主测试 perf 同构 |
+| RMSNorm | —(仅全局) | —(仅全局) | `RMSNORM_ATB_BASELINE=0` | ops 侧入口探测式(atb/ascend_transformer_boost/torch_npu),未适配时输出诊断并 skip |
 
 其他:`MIXED_WORKER_TIMEOUT`(混合部署 worker 超时秒数,默认 900)。
 
@@ -485,7 +496,41 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | topk 覆盖 | `q4096-k4096-t128`(小 topk)、`q4096-k4096-t2048`(上界,perf) |
 | 非对齐/非方阵 | `q4017-k4019-t640`(perf)、`q4096-k8192-t2048`(nq<nk,perf)、`q16384-k8192-t640`(nq>nk) |
 
-### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA / FlashMLA)
+## RMSNorm 算子说明(rmsnorm)
+
+- kernel 实现来自 [yangsichan/tilelang-asc PR #40](https://github.com/yangsichan/tilelang-asc/pull/40)
+  (lyz-hw:ascend-rmsnorm-bf16 @ a868efd),`rmsnorm/kernel.py` 逐字平铺
+  (`_rms_norm_fwd_kernel → rms_norm_fwd` / `_rms_norm_bwd_kernel → rms_norm_bwd`,
+  `@tilelang.jit` 直调);launcher(`rmsnorm_op.py`,PR 原名 `rmsnorm.py`,平铺
+  防目录同名阴影改名)与 FP32 autograd 参考(`reference.py`)亦逐字。
+- 契约(用户规格):`batch_size ∈ [1, 1048576]` 动态无整除约束;`dim ∈ [64, 8192]`
+  且 `%64==0` 静态;`has_gamma` 静态 True/False;`aiv_cores ∈ {56, 64}`(运行时取
+  `vector_core_num`,950PR=56);`axis=-1`;BF16 输入输出(X/Y/DY/DX BF16,
+  RSTD/DG FP32)。
+- **两处以 PR head 实现为准的规格差异**:① epsilon = 1e-7(kernel/参考一致,
+  规格文本 1e-5);② DG 无需调用方清零(head `a868efd` 起每核无条件写
+  DG_PARTIAL 含零向量,launcher `sum` 归约后按 gamma dtype 返回)。
+- 精度(逐元素,分块 FP32 autograd 参考):Y/RSTD/DX/DG `atol=rtol=1e-2`
+  (PR test 口径);大 batch(`>8192` 行)参考分块计算(行独立 + DG 贡献可加)。
+- 性能:do_bench(msprof_detail, 10/50),fwd/bwd 独立 perf 用例;fwd 单 kernel,
+  bwd 含 DG partial 归约(launcher 完整口径);输出有效带宽 GB/s;
+  `PERF_ROUNDS` 多轮中位数。
+- PR 实测参考(950PR 56 AIV,msprof op kernel boundary):`1048576×8192`
+  fwd 22641us / bwd 35004us;vs CANN fwd 1.0~1.46x、bwd 1.23~2.12x。
+
+### 用例分布(rmsnorm)
+
+> 23 correctness(PR 8 条回归 + 规格泛化 5 + perf 镜像 10)+ 10 fwd perf +
+> 10 bwd perf;`dim` 上下界(64/8192)、batch 上下界(1/1048576)、奇数行、
+> 非 2 幂 dim、单行、两行/块配对、column-first/register-cache 调度分支全覆盖。
+
+| 分组 | case |
+|---|---|
+| PR 回归(调度分支) | `r1-d64`(单行+dim 下界)、`r4-d1792`、`r64-d1792`(两行/块)、`r65-d1792`(奇数尾)、`r128-d256`(gamma 寄存器)、`r129-d192_nogamma`(非 2 幂 dim)、`r4096-d1792`(column-first)、`r256-d8192`(dim 上界) |
+| 规格泛化 | `r2-d64`、`r3-d4096`、`r33-d512_nogamma`、`r1000-d8192`、`r16384-d8192`(分块参考) |
+| 性能(rows×dim) | `r2/r64/r1024/r16384/r131072/r1048576-d1792`、`r1048576-d64`(上下界角)、`r1048576-d8192`(全上界角)、`r65536-d4096`、`r242144-d1792`(非常规大数) |
+
+### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA / FlashMLA / RMSNorm)
 
 | 算子 | 基准脚本 | 对标算子 | 状态 |
 |---|---|---|---|
@@ -498,6 +543,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | MLA | `mla/test_mla_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla` (AscendC SparseFlashMla) | ✅ 可用(10 条用例: prefill 5 + decode 5, 不支持平台优雅 skip) |
 | FlashMLA bwd | `flashmla/test_flashmla_bwd_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla_grad` (AscendC SparseFlashMlaGrad) | ✅ 冷 L2 kernel-only 口径(PR 对比口径,ratio 可交叉验证 2.33x 等);4 条用例 |
 | FlashMLA bwd (do_bench) | `flashmla/test_flashmla_bwd_baseline_dobench.py` | 同上 | ✅ do_bench 全核口径(仓库统一口径,TL 数字与主测试 perf 直接对齐);4 条用例 |
+| RMSNorm | `rmsnorm/test_rmsnorm_baseline.py` | CANN RMSNorm / RMSNormGrad(ascend-transformer-boost) | 🔶 ops 侧 Python 入口探测式(atb / ascend_transformer_boost / torch_npu 候选),未适配时输出 [ops][probe] 诊断并 skip(TL 数字照常输出);10 条用例×fwd/bwd |
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、H=1、同 seed 同输入、
   `softmax_scale=1/sqrt(D)`、`mask_mode=0` 全量注意力),双侧对齐 tilelang MHA 单头

@@ -55,6 +55,8 @@ def _op_name(path: str) -> str:
         return "mHC"
     if p.startswith("flashmla/"):
         return "FlashMLA"
+    if p.startswith("rmsnorm/"):
+        return "RMSNorm"
     if p.startswith("mixed_triton_tilelang/"):
         return "混合部署"
     return p.split("/")[0] if "/" in p else p
@@ -71,6 +73,8 @@ def _kernel_name(path: str, function: str) -> str:
         return "flash_mla_sparse_fwd" if "prefill" in function else "flash_mla_with_kvcache"
     if p.startswith("flashmla/"):
         return "sparse_attention_bwd"
+    if p.startswith("rmsnorm/"):
+        return "rms_norm_bwd" if "bwd" in function else "rms_norm_fwd"
     if p.startswith("qsa/"):
         return "qsa_fwd"
     if p.startswith("dsa/"):
