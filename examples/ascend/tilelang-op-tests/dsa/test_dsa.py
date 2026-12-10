@@ -59,12 +59,27 @@ try:
     import tilelang
     import tilelang.ascend.language as T
     from tilelang.ascend.language import simd as S
-    from tilelang.carver.arch.driver import get_num_cube_cores
     from tilelang.layout import make_ascend_compact_nz_layout, make_ascend_major_k_layout
     from tilelang.profiler import do_bench
-    from tvm import tirx
 except ImportError as exc:  # pragma: no cover - 仅在依赖缺失的环境触发
-    pytest.skip(f"缺少运行依赖 (tilelang / torch / tvm), 跳过 DSA 测试: {exc}", allow_module_level=True)
+    pytest.skip(f"缺少运行依赖 (tilelang / torch), 跳过 DSA 测试: {exc}", allow_module_level=True)
+
+# [环境兼容] tilelang.carver (核数探测) 与 tvm.tirx (GM→UB DMA intrinsic) 是
+# DSA kernel 的实现依赖, 较老 tilelang/tvm 版本上不存在 —— 收集期可选化
+# (对齐 kda_prefill 的函数内延迟导入模式), 保证用例收集不因环境版本差异而
+# 整体 skip; 运行期缺失时由 npu_device fixture 给出明确 skip。
+try:
+    from tilelang.carver.arch.driver import get_num_cube_cores
+except ImportError:
+    def get_num_cube_cores(device=None):
+        """兜底: torch_npu 的 cube 核数 (与 carver 语义一致, 仅运行期调用)."""
+        index = 0 if device is None else (device.index if hasattr(device, "index") else int(device))
+        return torch.npu.get_device_properties(index).cube_core_num
+
+try:
+    from tvm import tirx
+except ImportError:
+    tirx = None  # kernel 的 _copy_row_pair 依赖; 运行期由 fixture 检查
 
 
 # ---------------------------------------------------------------------------
@@ -870,6 +885,9 @@ PERF_IDS = [_case_id(c) for c in PERF_CASES]
 def npu_device():
     if not _npu_available():
         pytest.skip("未检测到可用 NPU (需要 torch_npu + CANN 环境)")
+    if tirx is None:
+        pytest.skip("当前 tilelang/tvm 版本缺少 tvm.tirx (DSA kernel 的 GM→UB DMA "
+                    "intrinsic 依赖), 需升级 tilelang 后运行")
     return torch.device("npu")
 
 
