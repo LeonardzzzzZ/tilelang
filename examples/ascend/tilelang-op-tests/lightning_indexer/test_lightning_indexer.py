@@ -324,7 +324,14 @@ DECODE_CASES = [
     dict(b=4, sk=512, ratio=1, quant_mode=1),
     dict(b=128, sk=512, ratio=1, quant_mode=1),                                # B 上界附近
     dict(b=256, sk=512, ratio=1, quant_mode=1),                                # B 上界
-    dict(b=1, sk=4608, ratio=1, quant_mode=1),                                 # 非幂 sk
+    dict(b=1, sk=4608, ratio=1, quant_mode=1),
+    dict(b=1, sk=1536, ratio=1, quant_mode=1),    # 非幂 3*512
+    dict(b=1, sk=2560, ratio=1, quant_mode=1),    # 非幂 5*512
+    dict(b=1, sk=3584, ratio=1, quant_mode=1),    # 非幂 7*512
+    dict(b=1, sk=5120, ratio=1, quant_mode=1),    # 非幂 10*512 (偶数倍)
+    dict(b=1, sk=7168, ratio=1, quant_mode=1),    # 非幂 14*512 (偶数倍)
+    dict(b=1, sk=9728, ratio=1, quant_mode=1),    # 非幂 19*512 (素数倍)
+    dict(b=1, sk=25600, ratio=1, quant_mode=1),   # 非幂 50*512 (大偶数倍)                                 # 非幂 sk
 ]
 
 
