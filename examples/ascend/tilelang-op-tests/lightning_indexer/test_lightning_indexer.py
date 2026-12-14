@@ -145,7 +145,7 @@ def ref_indexer_topk(q, k, qs, ks, w, b, sq, sk, ratio, quant_mode, topk=TOPK):
                 k_s = ks_f[bi, :vis, 0]  # [vis]
                 # scores[k] = sum_h w[h] * q_s[h] * k_s[k] * (q[h,:] · k[k,:])
                 dots = torch.einsum("hd,kd->hk", q_row, k_vis)  # [32, vis]
-                scores = torch.einsum("h,hk,k->k", w_row, dots, k_s) * q_s.mean()
+                scores = torch.einsum("h,hk,k->k", w_row * q_s, dots, k_s)
             else:
                 # MXFP8: 逐 32-block scale
                 q_s = qs_f[bi, qi]  # [32, 2, 2]
@@ -155,13 +155,18 @@ def ref_indexer_topk(q, k, qs, ks, w, b, sq, sk, ratio, quant_mode, topk=TOPK):
                 k_blocks = k_vis.view(vis, 4, 32)  # [vis, 4, 32]
                 q_s_flat = q_s.view(32, 4)  # [32, 4]
                 k_s_flat = k_s.view(vis, 4)  # [vis, 4]
-                # 逐 block 点积 × block scale
+                # 逐 block 点积 × block scale (per-head, 不用 mean 近似)
                 dots = torch.einsum("hbd,kbd->hbk", q_blocks.float(), k_blocks.float())
+                # dots shape: [32, 4, vis] — b 是 block 维, k 是 key 维
                 scores = torch.zeros(vis)
                 for blk in range(4):
+                    # dots[:, blk, :] → [32, vis] (h, k) — 索引 block 维而非 key 维
                     block_scores = torch.einsum(
-                        "h,hk,k->k", w_row, dots[:, :, blk],
-                        k_s_flat[:, blk]) * q_s_flat[:, blk].mean()
+                        "h,hk,k->k",
+                        w_row * q_s_flat[:, blk],  # per-head scale 乘入权重
+                        dots[:, blk, :],
+                        k_s_flat[:, blk],
+                    )
                     scores += block_scores
 
             # Top-K membership: 取前 n_select 个的索引集合
