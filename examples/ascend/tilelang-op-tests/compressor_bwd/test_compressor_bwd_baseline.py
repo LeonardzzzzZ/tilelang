@@ -22,7 +22,8 @@ cmp_ratio / coff / cu_seqlens / out_cu_seqlens / seqused / start_pos.
         SymInt? coff=1, bool enable_ape=True) -> (Tensor, Tensor, Tensor, Tensor)
     即 d_cmp 实参名 d_cmp_kv、softmax 实参名 softmax_score; 无 out_cu_seqlens
     (native 按 cu_seqlens/seqused 自行推导窗口数); dCmpKv 必须与 x 同 dtype
-    (BF16/FP16, 不支持 FP32, tilelang 的 FP32 d_cmp 属扩展能力); 4 路返回按
+    (BF16/FP16, 不支持 FP32, tilelang 的 FP32 d_cmp 属扩展能力); TH 2D 布局
+    必须显式给 cu_seqlens (dense 传 [0,T], 否则 EZ0037); 4 路返回按
     PR39 README 输出顺序 (d_x, d_wkv, d_wgate, d_ape) 位置绑定, shape 不符时
     回退展平比较, 仍不符则打印契约差异并 skip.
 
@@ -247,6 +248,9 @@ def test_compressor_bwd_perf_vs_ops_transformer(cfg, npu_device, native_op):
                          softmax=sm, kv=kv, cmp_ratio=r, coff=c)
     if "cu_seqlens" in meta:
         native_values["cu_seqlens"] = meta["cu_seqlens"]
+    else:
+        # 实测: native TH(2D) 布局要求 cu_seqlens 非空 (EZ0037), dense 传单序列前缀
+        native_values["cu_seqlens"] = torch.tensor([0, T], dtype=torch.int32, device=npu_device)
     bound = _bind(op, native_values)
     if bound is None:
         us = _bench_us(tl_fn)
