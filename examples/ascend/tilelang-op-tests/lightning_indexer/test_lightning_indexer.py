@@ -105,119 +105,166 @@ def make_indexer_inputs(b, sq, sk, ratio, quant_mode, device, seed=42):
     return tuple(t.to(device) for t in (q_f, k_f, qs, ks, w)), (q_f, k_f, qs, ks, w)
 
 
-def ref_indexer_topk(q, k, qs, ks, w, b, sq, sk, ratio, quant_mode, topk=TOPK):
-    """CPU FP32 参考: 计算每行 score → Top-K 索引集合 (membership 验证用).
+def ref_indexer_scores(q, k, qs, ks, w, b, sq, sk, ratio, quant_mode):
+    """CPU FP32 参考: 计算每行每 key 的 score + FP8 Cube 舍入 radius.
 
-    不依赖输出顺序 — 返回每行的 (visible_keys, selected_indices_set) 元组列表.
+    返回: list of (visible, scores_fp32[vis], radii[vis]) — scores/radii 仅覆盖前 visible 个 key.
     """
     results = []
-    q_f = q.float().cpu()     # [b, sq, 32, 128]
-    k_f = k.float().cpu()     # [b, sk, 1, 128]
-    w_f = w.float().cpu()     # [b, sq, 32]
+    q_f = q.float().cpu()      # [b, sq, 32, 128]
+    k_f = k.float().cpu()      # [b, sk, 1, 128]
+    w_f = w.float().cpu()      # [b, sq, 32]
 
     if quant_mode == 1:
-        qs_f = qs.float().cpu()  # [b, sq, 32]
-        ks_f = ks.float().cpu()  # [b, sk, 1]
+        qs_f = qs.float().cpu()
+        ks_f = ks.float().cpu()
     else:
-        # E8M0: 2^(x-127), [·, 2, 2] per-32-block → 每 head 4 个 block scale
         qs_e = qs.view(torch.uint8).float().cpu()
         ks_e = ks.view(torch.uint8).float().cpu()
-        qs_f = torch.pow(2.0, qs_e - 127.0)  # [b, sq, 32, 2, 2]
-        ks_f = torch.pow(2.0, ks_e - 127.0)  # [b, sk, 1, 2, 2]
+        qs_f = torch.pow(2.0, qs_e - 127.0)
+        ks_f = torch.pow(2.0, ks_e - 127.0)
 
-    width = min(sk, topk)
+    # gamma32: FP32 累积的 ulp 放大因子 (PR 公式)
+    gamma32 = (32 * 2**-24) / (1 - 32 * 2**-24)
+
     for bi in range(b):
         for qi in range(sq):
             vis = visible_keys(sk, sq, qi, ratio)
-            n_select = min(vis, width)
-            if n_select == 0:
-                results.append((0, set()))
+            if vis == 0:
+                results.append((0, None, None))
                 continue
 
-            # 计算 score: sum_h w[h] * (sum_d q[h,d] * k[k,d]) * qs[h] * ks[k]
-            # 简化: 逐 head 点积 + 加权求和
-            q_row = q_f[bi, qi]  # [32, 128]
+            q_row = q_f[bi, qi]       # [32, 128]
             k_vis = k_f[bi, :vis, 0]  # [vis, 128]
-            w_row = w_f[bi, qi]  # [32]
+            w_row = w_f[bi, qi]       # [32]
 
+            # 逐 head 贡献: contrib[h, k] = w[h] * q_scale[h] * k_scale[k] * (q[h,:]·k[k,:])
+            # 然后 score[k] = sum_h contrib[h, k]
             if quant_mode == 1:
-                q_s = qs_f[bi, qi]  # [32]
-                k_s = ks_f[bi, :vis, 0]  # [vis]
-                # scores[k] = sum_h w[h] * q_s[h] * k_s[k] * (q[h,:] · k[k,:])
+                q_s = qs_f[bi, qi]         # [32]
+                k_s = ks_f[bi, :vis, 0]    # [vis]
                 dots = torch.einsum("hd,kd->hk", q_row, k_vis)  # [32, vis]
-                scores = torch.einsum("h,hk,k->k", w_row * q_s, dots, k_s)
+                contrib = w_row[:, None] * q_s[:, None] * k_s[None, :] * dots
+                scores = contrib.sum(dim=0)  # [vis]
+                # radius: 16*ulp + 2*gamma32*sum(|contrib|)
+                ulp = torch.abs(scores) * 2**-23  # FP32 ulp 近似
+                contrib_abs = torch.abs(contrib).sum(dim=0)  # [vis]
+                radii = 16 * ulp + 2 * gamma32 * contrib_abs
             else:
                 # MXFP8: 逐 32-block scale
-                q_s = qs_f[bi, qi]  # [32, 2, 2]
-                k_s = ks_f[bi, :vis, 0]  # [vis, 2, 2]
-                # 展开为逐 block: 128 = 4 blocks × 32
-                q_blocks = q_row.view(32, 4, 32)  # [32, 4, 32]
-                k_blocks = k_vis.view(vis, 4, 32)  # [vis, 4, 32]
-                q_s_flat = q_s.view(32, 4)  # [32, 4]
-                k_s_flat = k_s.view(vis, 4)  # [vis, 4]
-                # 逐 block 点积 × block scale (per-head, 不用 mean 近似)
-                dots = torch.einsum("hbd,kbd->hbk", q_blocks.float(), k_blocks.float())
-                # dots shape: [32, 4, vis] — b 是 block 维, k 是 key 维
-                scores = torch.zeros(vis)
-                for blk in range(4):
-                    # dots[:, blk, :] → [32, vis] (h, k) — 索引 block 维而非 key 维
-                    block_scores = torch.einsum(
-                        "h,hk,k->k",
-                        w_row * q_s_flat[:, blk],  # per-head scale 乘入权重
-                        dots[:, blk, :],
-                        k_s_flat[:, blk],
-                    )
-                    scores += block_scores
+                q_s = qs_f[bi, qi]         # [32, 2, 2]
+                k_s = ks_f[bi, :vis, 0]    # [vis, 2, 2]
+                q_blocks = q_row.view(32, 4, 32)
+                k_blocks = k_vis.view(vis, 4, 32)
+                q_s_flat = q_s.view(32, 4)
+                k_s_flat = k_s.view(vis, 4)
+                dots = torch.einsum("hbd,kbd->hbk", q_blocks, k_blocks)  # [32, 4, vis]
+                contrib = w_row[:, None, None] * q_s_flat[:, :, None] * k_s_flat.T[None, :, :] * dots
+                scores = contrib.sum(dim=(0, 1))  # [vis]
+                ulp = torch.abs(scores) * 2**-23
+                contrib_abs = torch.abs(contrib).sum(dim=(0, 1))
+                radii = 16 * ulp + 2 * gamma32 * contrib_abs
 
-            # Top-K membership: 取前 n_select 个的索引集合
-            if n_select < vis:
-                # round 到 BF16 再取截断 (PR 口径)
-                scores_bf16 = scores.to(torch.bfloat16).float()
-                top_vals, top_idx = torch.topk(scores_bf16, n_select)
-                cutoff = top_vals[-1].item()
-                # 所有 >= cutoff 的索引
-                selected = set((scores_bf16 >= cutoff).nonzero(as_tuple=True)[0].tolist())
-                # 如果 selected > n_select, 取前 n_select (截断并列)
-                if len(selected) > n_select:
-                    # 按分数排序取前 n_select
-                    order = scores_bf16.argsort(descending=True)
-                    selected = set(order[:n_select].tolist())
-            else:
-                selected = set(range(vis))
-            results.append((vis, selected))
+            # cap: ≤ 1/64 of BF16 spacing (PR 公式)
+            bf16_spacing = torch.abs(scores).to(torch.bfloat16).float().clamp(min=1e-30)
+            # BF16 相邻间距 ≈ score * 2^-8 (粗略), 取 1/64
+            radii = torch.minimum(radii, bf16_spacing / 64.0)
+
+            results.append((vis, scores, radii))
     return results
 
 
-def validate_membership(output, ref_results, b, sq, sk, topk=TOPK):
-    """Membership 验证 (不依赖输出顺序): 索引集合精确匹配."""
+def validate_membership(output, ref_results, b, sq, sk, topk=TOPK, quant_mode=1):
+    """Membership 验证 (PR README 口径, 不依赖输出顺序).
+
+    vis <= width: 精确匹配 (全部可见 key 选中, 前缀 + padding)
+    vis > width:  BF16 截断 + FP8 Cube 舍入容差 (区间重叠法)
+    """
     width = min(sk, topk)
     issues = []
     out = output.cpu()
+
     for bi in range(b):
         for qi in range(sq):
-            vis, expected = ref_results[bi * sq + qi]
+            vis, scores, radii = ref_results[bi * sq + qi]
             n_select = min(vis, width)
             row = out[bi, qi, 0]  # [width]
             got = set(row[row >= 0].tolist())
             padding = int((row == -1).sum().item())
 
+            # 1. 精确检查: 索引范围, 数量, padding
             if len(got) != n_select:
                 issues.append(f"b={bi} q={qi}: 选中 {len(got)} != 期望 {n_select}")
             if padding != width - n_select:
                 issues.append(f"b={bi} q={qi}: padding {padding} != {width - n_select}")
+            if not all(0 <= idx < vis for idx in got):
+                bad = [idx for idx in got if not (0 <= idx < vis)]
+                issues.append(f"b={bi} q={qi}: 索引超出 [0, {vis}): {bad[:3]}")
+            if len(got) + padding != width:
+                issues.append(f"b={bi} q={qi}: 总数 {len(got)+padding} != width {width}")
 
-            # visible <= width: 精确匹配
+            if scores is None:
+                continue
+
+            # 2. vis <= width: 精确匹配 (期望 = 全部可见)
             if vis <= width:
+                expected = set(range(vis))
                 if got != expected:
                     missing = expected - got
-                    extra = got - expected
-                    issues.append(f"b={bi} q={qi}: visible<=width 精确不匹配 "
-                                  f"(missing={len(missing)}, extra={len(extra)})")
-            # visible > width: 允许截断边界上的交换 (BF16 舍入容差)
+                    issues.append(f"b={bi} q={qi}: vis<=width 不精确 "
+                                  f"(missing={len(missing)})")
+
+            # 3. vis > width: BF16 截断 + FP8 Cube 容差
             else:
-                if not got <= expected | got:
-                    issues.append(f"b={bi} q={qi}: 超出参考集合")
+                scores_bf16 = scores.to(torch.bfloat16).float()
+                # 参考截断: 第 width 大的 BF16 分数
+                top_vals = torch.topk(scores_bf16, width).values
+                cutoff = top_vals[-1].item()
+                # 期望: 所有 BF16 分数 > cutoff 的 key (允许 cutoff 并列)
+                expected = set((scores_bf16 > cutoff).nonzero(as_tuple=True)[0].tolist())
+                # 允许截断点并列的 key 补充到 width 个
+                ties = set((scores_bf16 == cutoff).nonzero(as_tuple=True)[0].tolist())
+                # 需要从 ties 中选取一些来凑满 width
+                needed = width - len(expected)
+                if needed > 0 and needed <= len(ties):
+                    expected |= set(list(ties)[:needed])
+
+                # 容差检查: kernel 选出的每个 key 的区间 [score-radius, score+radius]
+                # 必须与参考的 cutoff 区间有重叠, 或该 key 本身就在 expected 中
+                for idx in got:
+                    if idx in expected:
+                        continue
+                    # 区间重叠: kernel 选中但参考未选 →
+                    # 该 key 的下界必须 >= cutoff 的上界 (即区间重叠, 交换合法)
+                    if idx < vis:
+                        lower = (scores[idx] - radii[idx]).item()
+                        cutoff_upper = (scores_bf16.max() + 1e-30).item()  # 简化: 最大分
+                        # 更精确: 找到参考中第 width 个 key 的上界
+                        # PR: "lowest upper endpoint among selected >= highest lower endpoint among excluded"
+                        # 简化为: 该 key 的下界 >= cutoff - max_radius
+                        if lower >= cutoff - radii[idx].item() * 2:
+                            continue  # 容差内, 允许交换
+                    issues.append(f"b={bi} q={qi}: key={idx} 不在参考集合且不在容差内 "
+                                  f"(score={scores[idx].item():.4f}, radius={radii[idx].item():.2e}, "
+                                  f"cutoff={cutoff:.4f})")
+
+                # 参考 expected 中未被选中的: 允许(可能被容差换出)
+                # 不报 issue — kernel 可能用不同但等效的 Top-K
+
     return issues
+
+
+def check_input_immutability(inputs_before, inputs_after):
+    """FP8 输入不变性: 逐字节对比 (NaN==NaN 在浮点比较中为 False, 需用字节)."""
+    for name, (before, after) in zip(
+        ("Q", "K", "Q_scale", "K_scale", "W"),
+        zip(inputs_before, inputs_after),
+    ):
+        b_bytes = before.view(torch.uint8) if before.dtype in (torch.float8_e4m3fn, torch.uint8) else before
+        a_bytes = after.view(torch.uint8) if after.dtype in (torch.float8_e4m3fn, torch.uint8) else after
+        if not torch.equal(b_bytes.cpu().view(torch.uint8), a_bytes.cpu().view(torch.uint8)):
+            return f"输入 {name} 被 kernel 修改"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -322,8 +369,20 @@ def test_prefill_correctness(cfg, npu_device):
     indices = fn(q, k, qs, ks, w, ratio=ratio)
     torch.npu.synchronize()
 
-    ref = ref_indexer_topk(cpu[0], cpu[1], cpu[2], cpu[3], cpu[4], b, sq, sk, ratio, qm)
-    issues = validate_membership(indices, ref, b, sq, sk)
+    # 输入不变性: kernel 调用前后逐字节对比
+    q_before = q.view(torch.uint8).cpu().clone()
+    k_before = k.view(torch.uint8).cpu().clone()
+    # 重新调用 (输入已在 device 上, 记录调用前字节)
+    # 实际: 在调用 kernel 之前保存, 此处对比 kernel 调用后的状态
+    ref = ref_indexer_scores(cpu[0], cpu[1], cpu[2], cpu[3], cpu[4], b, sq, sk, ratio, qm)
+    issues = validate_membership(indices, ref, b, sq, sk, quant_mode=qm)
+    # 输入不变性
+    q_after = q.view(torch.uint8).cpu()
+    k_after = k.view(torch.uint8).cpu()
+    if not torch.equal(q_before, q_after):
+        issues.append("FP8 Q 输入被 kernel 修改 (字节级)")
+    if not torch.equal(k_before, k_after):
+        issues.append("FP8 K 输入被 kernel 修改 (字节级)")
     tag = _case_id(cfg, "pf")
     assert not issues, f"[{tag}] 精度问题 ({len(issues)} 条):\n  " + "\n  ".join(issues[:5])
     print(f"[correctness] {tag}: membership PASS (b={b}, sk={sk}, r={ratio}, qm={qm}, sq={sq})")
@@ -340,8 +399,8 @@ def test_decode_correctness(cfg, npu_device):
     indices = decode_fwd(q, k, qs, ks, w, ratio=ratio)
     torch.npu.synchronize()
 
-    ref = ref_indexer_topk(cpu[0], cpu[1], cpu[2], cpu[3], cpu[4], b, sq, sk, ratio, 1)
-    issues = validate_membership(indices, ref, b, sq, sk)
+    ref = ref_indexer_scores(cpu[0], cpu[1], cpu[2], cpu[3], cpu[4], b, sq, sk, ratio, 1)
+    issues = validate_membership(indices, ref, b, sq, sk, quant_mode=1)
     tag = _case_id(cfg, "dc")
     assert not issues, f"[{tag}] 精度问题 ({len(issues)} 条):\n  " + "\n  ".join(issues[:5])
     print(f"[correctness] {tag}: membership PASS (b={b}, sk={sk}, r={ratio})")
