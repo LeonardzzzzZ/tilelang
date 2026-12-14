@@ -78,7 +78,50 @@ def install():
                 return ("tensor_or", other, self)
 
         torch.Tensor = _StubTensor
+
+        class _GradCtx:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def __call__(self, fn):
+                return fn
+
+        _set_default(
+            torch,
+            no_grad=_GradCtx,
+            enable_grad=_GradCtx,
+            inference_mode=_GradCtx,
+        )
     _ensure_module("torch_npu")
+    # torch.nn: compressor_fwd/reference.py 的冻结 Compressor 类在 exec 时需要
+    # nn.Module 作为基类 (方法体内的 Linear/Parameter 运行期才触碰)
+    nn, nn_stubbed = _ensure_module("torch.nn")
+    if nn_stubbed or not hasattr(nn, "Module"):
+
+        class _StubModule:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __call__(self, *args, **kwargs):
+                raise RuntimeError("torch.nn stub is collection-only")
+
+            def register_buffer(self, *args, **kwargs):
+                pass
+
+            def register_forward_hook(self, *args, **kwargs):
+                raise RuntimeError("torch.nn stub is collection-only")
+
+        _set_default(
+            nn,
+            Module=_StubModule,
+            Linear=_StubModule,
+            Identity=_StubModule,
+            Parameter=_StubModule,
+        )
+    _ensure_parent_attr("torch", "nn")
 
     # ---- triton / triton-ascend ----
     triton, stubbed = _ensure_module("triton")

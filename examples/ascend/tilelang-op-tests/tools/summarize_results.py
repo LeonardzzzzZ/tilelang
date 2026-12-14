@@ -69,6 +69,12 @@ def _kernel_name(path: str, function: str) -> str:
         return "KDAChunkPrefill"
     if p.startswith("mha/"):
         return "flash_attention_fwd"
+    if p.startswith("compressor_fwd/"):
+        return "prepare+fused"
+    if p.startswith("compressor_bwd/"):
+        return "compressor_backward"
+    if p.startswith("lightning_indexer/"):
+        return "decode_fused_kernel" if "decode" in function else "prefill_kernel"
     if p.startswith("mla/"):
         return "flash_mla_sparse_fwd" if "prefill" in function else "flash_mla_with_kvcache"
     if p.startswith("flashmla/"):

@@ -59,6 +59,28 @@ tilelang-op-tests/
 │   ├── mhc_pre_large.py    # Pre Whole-M 实现 (逐字复制自上游)
 │   ├── mhc_post.py         # Post 入口 + kernel (逐字复制自上游)
 │   └── test_mhc.py         # 集成 pytest: 路由 + 正确性 + Pre/Post 集成 + 性能
+├── lightning_indexer/      # Lightning Indexer (FP8 量化 Top-K 选择) 算子
+│   ├── indexer_api.py      # 入口封装 (PR 原名 __init__.py, 防目录同名冲突改名)
+│   ├── prefill.py / prefill_scale_fp8.py / decode.py / selection.py  # kernel (逐字)
+│   ├── native_acl.py       # CANN aclnnQuantLightningIndexerV2 原生 ACL 绑定 (逐字复制)
+│   ├── test_lightning_indexer.py          # 集成 pytest: prefill/decode 正确性 + 性能
+│   └── test_lightning_indexer_baseline.py # 性能对标 ACLNN 原生接口 (ctypes 直绑)
+├── compressor_fwd/         # Compressor forward (状态化 KV 压缩池化) 算子 (PR #35)
+│   ├── cf_kernel.py        # fwd kernel (逐字, 原名 kernel.py, 防跨目录同名阴影改名)
+│   ├── cf_api.py           # compressor_fwd / prepare_compressor 封装 (逐字, 原 fwd.py)
+│   ├── cf_reference.py     # 冻结 DeepSeek Compressor CPU golden + 五输出判据 (逐字)
+│   ├── cf_testing.py       # 确定性输入生成 (逐字, 原 testing.py)
+│   ├── cf_ascendc.py       # ops-transformer wheel 对标适配器 (逐字, 原 ascendc.py)
+│   ├── cf_device_info.py   # 设备核数查询 (逐字)
+│   ├── reference/          # 冻结模型源码快照 (含 SHA256 校验)
+│   ├── test_compressor_fwd.py          # 集成 pytest: 五输出正确性 + 链式续算 + 性能
+│   └── test_compressor_fwd_baseline.py # 性能对标 ops-transformer compressor (ascendc 适配)
+├── compressor_bwd/         # Compressor backward / compressor grad 算子 (PR #39)
+│   ├── cb_kernel.py        # bwd kernel (逐字, 原名 kernel.py, 防跨目录同名阴影改名)
+│   ├── compressor_bwd.py   # Host 封装 (逐字, 平铺导入)
+│   ├── cb_reference.py     # FP32 backward + BF16 舍入对齐参考 (逐字, 原 reference.py)
+│   ├── test_compressor_bwd.py          # 集成 pytest: 四路梯度精度门 + 性能
+│   └── test_compressor_bwd_baseline.py # 性能对标 ops-transformer compressor_grad (探测式)
 ├── mixed_triton_tilelang/  # triton-ascend 与 tilelang 混合部署验证
 │   ├── test_mixed_deployment.py   # pytest 入口 (同进程 + 跨进程场景)
 │   ├── triton_matmul.py           # triton 侧 matmul (官方教程 03 复制) + 校验入口
@@ -231,6 +253,9 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | FlashMLA bwd(冷 L2) | —(仅全局) | —(仅全局) | `FLASHMLA_GRAD_BASELINE=0` | 对标侧为冷 L2 核函数计时(不经 do_bench,backend 变量仅影响主测试) |
 | FlashMLA bwd(do_bench) | —(仅全局) | —(仅全局) | `FLASHMLA_GRAD_DOBENCH_BASELINE=0` | 双侧 do_bench 全核口径,TL fn 与主测试 perf 同构 |
 | RMSNorm | —(仅全局) | —(仅全局) | `RMSNORM_ATB_BASELINE=0` | ops 侧入口探测式(atb/ascend_transformer_boost/torch_npu),未适配时输出诊断并 skip |
+| Lightning Indexer | —(仅全局) | —(仅全局) | `INDEXER_ATB_BASELINE=0` | `INDEXER_ACL_LIB`(libopapi_transformer.so 路径)、`INDEXER_BENCH_BACKEND` |
+| Compressor fwd | —(仅全局) | —(仅全局) | `COMPRESSOR_FWD_NATIVE=0` | `COMPRESSOR_FWD_NATIVE_MODULE`/`COMPRESSOR_FWD_NATIVE_OP`(wheel 模块/op 名)、`COMPRESSOR_FWD_BENCH_BACKEND`、`COMPRESSOR_LARGE=1`(大 T 精度) |
+| Compressor bwd | —(仅全局) | —(仅全局) | `COMPRESSOR_BWD_NATIVE=0` | `COMPRESSOR_BWD_NATIVE_MODULE`/`COMPRESSOR_BWD_NATIVE_OP`、`COMPRESSOR_BWD_BENCH_BACKEND`、`COMPRESSOR_BWD_LARGE=1`(大 T 用例) |
 
 其他:`MIXED_WORKER_TIMEOUT`(混合部署 worker 超时秒数,默认 900)。
 
@@ -530,7 +555,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | 规格泛化 | `r2-d64`、`r3-d4096`、`r33-d512_nogamma`、`r1000-d8192`、`r16384-d8192`(分块参考) |
 | 性能(rows×dim) | `r2/r64/r1024/r16384/r131072/r1048576-d1792`、`r1048576-d64`(上下界角)、`r1048576-d8192`(全上界角)、`r65536-d4096`、`r242144-d1792`(非常规大数) |
 
-### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA / FlashMLA / RMSNorm)
+### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA / FlashMLA / RMSNorm / Lightning Indexer / Compressor)
 
 | 算子 | 基准脚本 | 对标算子 | 状态 |
 |---|---|---|---|
@@ -648,6 +673,57 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | 28 核专项(num_blocks=28) | `s1-128_g-28_s2-1024`(1 tile/核)、`s1-896_g-32_s2-2048`(8 tiles/核)、`s1-8192_g-28_s2-8192`、`s1-7168_g-32_s2-8192`、`s1-7168_g-32_s2-7168`(方形,均 64 tiles/核) |
 | 上游回归参考(num_blocks=32) | `s1-8192_g-32_s2-8192` |
 | FIA 基准(gqa_fia_) | `s1-7168_g-32_s2-7168_nb28`(上游默认)、`s1-8192_g-28_s2-8192_nb28`、`s1-7168_g-32_s2-8192_nb28`(非方阵)、`s1-8192_g-32_s2-8192_nb32`、`s1-896_g-32_s2-2048_nb28`、`s1-1024_g-8_s2-1024`(自动核数) |
+
+## Lightning Indexer 算子说明(lightning_indexer)
+
+- kernel 逐字复制自 [tilelang-asc PR #33](https://github.com/yangsichan/tilelang-asc/pull/33)
+  (`prefill.py`/`prefill_scale_fp8.py`/`decode.py`/`selection.py` + 入口封装,
+  原 `__init__.py` 改名 `indexer_api.py`)。
+- 契约:H=32, D=128, topk=512;quant_mode 1/2/3 (FP32/FP8/混合);
+  ratio ∈ {1,2};prefill sq×sk、decode sq=1。
+- 精度判据:membership-based Top-K 验证(不依赖输出顺序,PR README 明确
+  "不保证 score/index 顺序"):vis≤width 精确集合匹配;vis>width 用 BF16 截断
+  + FP8 Cube 舍入容差(BF16 级 ~0.8%)区间重叠判定。
+- 已知 kernel 问题:decode 模式 sk/128 > AIC 核数且非 2 的幂时返回越界索引
+  (sk=4608/5120/7168/9728/25600 复现,2 的幂 sk 全部正常)——测试如实报
+  issue,已向 PR 作者反馈。
+- 对标:`test_lightning_indexer_baseline.py` 用 `native_acl.py`
+  (ctypes 直绑 `aclnnQuantLightningIndexerV2`,复制自 dangyw18/Private-ascend)
+  双跑;8 条用例对齐 PR Report 对标表。
+
+## Compressor fwd 算子说明(compressor_fwd)
+
+- kernel/API/参考逐字复制自 [tilelang-asc PR #35](https://github.com/yangsichan/tilelang-asc/pull/35)
+  `examples/ascend/compressor/`(fwd 套件),仅包内导入平铺 + 文件名加 `cf_` 前缀
+  (防跨目录 `kernel`/`reference` 模块阴影)。
+- 契约:H ∈ {4096, 7168};(D,r,c) ∈ {(512,128,1),(512,4,2),(128,4,2),(512,2,2),
+  (128,2,2)}(C4A/C4Li/C128A + r2 扩展);N ≤ min(T,4096),T ≤ 131072;
+  五输出 compressed/out_cu_seqlens/kv_state_out/score_state_out/processed_lens_out。
+- 精度判据(PR compare_outputs 口径):FP32 输出逐元素 `|a-e| ≤ 1e-3+1e-3|e|`;
+  int 元数据精确;**未写入 state slot 逐位不变**;CPU golden = 冻结 DeepSeek
+  Compressor 类(AST 截到 FP32 池化边界,SHA256 校验)。
+- 用例:15 精度(ragged/空序列/2^53 巨历史/M=0/decode 完成窗/r2/Pro) + 链式
+  续算一致性 + 主机侧契约拒绝 + 输入只读逐位校验;12 perf 点全部对齐 PR
+  performance.csv;`COMPRESSOR_LARGE=1` 启用 T2048 大 golden。
+- 首次运行按 (H,D,r,c,N) 组合编译 prepare+short+long 三个 kernel,全量约 15~25
+  分钟编译属正常;`-k "not perf"` 可先跑精度。
+
+## Compressor bwd 算子说明(compressor_bwd)
+
+- kernel/API/参考逐字复制自 [tilelang-asc PR #39](https://github.com/yangsichan/tilelang-asc/pull/39)
+  `examples/ascend/compressor/`(bwd 套件),仅包内导入平铺 + `cb_` 前缀防冲突。
+- 契约:dense [B,S,H] 或 packed [T,H] + cu_seqlens;BF16/FP16 输入,
+  d_cmp FP32 或同 dtype;softmax/kv [M, c·r, D] FP32;输出 d_x/d_wkv/d_wgate
+  (同 dtype)+ d_ape FP32;r ∈ [2,128],c ∈ {1,2},D ∈ {128,512},cD % 256 == 0;
+  M=0 时四路全零。
+- 精度判据(上游 ops-transformer 对标口径):每路输出 ≥99.5% 元素通过 dtype 级
+  isclose(BF16 rtol=0.0078125/atol=1e-4,FP16 0.02/0.02,FP32 0.005/2.5e-5),
+  失败元素归一化相对误差 <10,非有限不匹配=0;窗格外 d_x 精确零;重放逐位一致。
+  参考 = FP32 backward_math + BF16 舍入对齐版 backward_rounded。
+- 用例:21 精度(Flash/Pro × C4A/C4Li/C128A × dense/packed/ragged/compact/
+  seqused/start_pos/r2/r3/M=0/非 256 倍数 H) + FP32 d_cmp 精度保留 + 非法契约
+  拒绝 + CPU autograd 自检;9 perf 点(2 个需 LARGE);`COMPRESSOR_BWD_LARGE=1`
+  或沿用上游 `TILELANG_COMPRESSOR_LARGE_TESTS=1`。
 
 ## 混合部署验证说明(mixed_triton_tilelang)
 
