@@ -144,14 +144,18 @@ def ref_indexer_scores(q, k, qs, ks, w, b, sq, sk, ratio, quant_mode):
                 q_s = qs_f[bi, qi]         # [32]
                 k_s = ks_f[bi, :vis, 0]    # [vis]
                 dots = torch.einsum("hd,kd->hk", q_row, k_vis)  # [32, vis]
-                contrib = w_row[:, None] * q_s[:, None] * k_s[None, :] * dots
-                scores = contrib.sum(dim=0)  # [vis]
+                # PR Report 2.2: activated = relu(dots) → head_factor = QS*W
+                # → logits = (activated * head_factor).sum(h) * KS
+                activated = torch.relu(dots)  # [32, vis] ← 遗漏的 ReLU!
+                head_factor = q_s * w_row  # [32] — QS × W 合并
+                contrib = activated * head_factor[:, None]  # [32, vis]
+                scores = contrib.sum(dim=0) * k_s  # [vis] × KS
                 # radius: 16*ulp + 2*gamma32*sum(|contrib|)
                 ulp = torch.abs(scores) * 2**-23  # FP32 ulp 近似
                 contrib_abs = torch.abs(contrib).sum(dim=0)  # [vis]
-                radii = 16 * ulp + 2 * gamma32 * contrib_abs
+                radii = 16 * ulp + 2 * gamma32 * contrib_abs * k_s
             else:
-                # MXFP8: 逐 32-block scale
+                # MXFP8: 逐 32-block scale, 与 QM1 同结构 (ReLU → head_factor → ×KS)
                 q_s = qs_f[bi, qi]         # [32, 2, 2]
                 k_s = ks_f[bi, :vis, 0]    # [vis, 2, 2]
                 q_blocks = q_row.view(32, 4, 32)
@@ -159,7 +163,12 @@ def ref_indexer_scores(q, k, qs, ks, w, b, sq, sk, ratio, quant_mode):
                 q_s_flat = q_s.view(32, 4)
                 k_s_flat = k_s.view(vis, 4)
                 dots = torch.einsum("hbd,kbd->hbk", q_blocks, k_blocks)  # [32, 4, vis]
-                contrib = w_row[:, None, None] * q_s_flat[:, :, None] * k_s_flat.T[None, :, :] * dots
+                # ReLU → head_factor (per-block q_scale × w) → × k_scale → sum
+                activated = torch.relu(dots)  # [32, 4, vis] ← ReLU
+                # head_factor[h, b] = q_s_flat[h, b] * w_row[h] — per-block scale × weight
+                head_factor = q_s_flat * w_row[:, None]  # [32, 4]
+                # contrib[h, b, k] = activated * head_factor * k_s_flat[k, b]
+                contrib = activated * head_factor[:, :, None] * k_s_flat.T[None, :, :]
                 scores = contrib.sum(dim=(0, 1))  # [vis]
                 ulp = torch.abs(scores) * 2**-23
                 contrib_abs = torch.abs(contrib).sum(dim=(0, 1))
