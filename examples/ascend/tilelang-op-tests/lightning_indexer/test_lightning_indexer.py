@@ -249,6 +249,8 @@ def validate_membership(output, ref_results, b, sq, sk, topk=TOPK, quant_mode=1)
                 for idx in got:
                     if idx in expected:
                         continue
+                    if idx >= vis:
+                        continue  # 越界已在 step 1 报 issue, 此处跳过避免 IndexError
                     # 区间重叠: kernel 选中但参考未选 →
                     # 该 key 的下界必须 >= cutoff 的上界 (即区间重叠, 交换合法)
                     if idx < vis and idx < len(scores):
