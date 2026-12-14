@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-12-14 20:41:31
-# 用例总数: 510
+# 生成时间: 2026-12-14 21:41:50
+# 用例总数: 556
 #   compressor_bwd/test_compressor_bwd.py: 40
 #   compressor_bwd/test_compressor_bwd_baseline.py: 8
 #   compressor_fwd/test_compressor_fwd.py: 34
@@ -17,6 +17,8 @@
 #   kda/test_kda_baseline.py: 11
 #   lightning_indexer/test_lightning_indexer.py: 44
 #   lightning_indexer/test_lightning_indexer_baseline.py: 8
+#   m3_sparse_gqa/test_m3_sparse_gqa.py: 39
+#   m3_sparse_gqa/test_m3_sparse_gqa_baseline.py: 7
 #   mha/test_mha.py: 30
 #   mha/test_mha_baseline.py: 8
 #   mhc/test_mhc.py: 60
@@ -326,6 +328,52 @@ lightning_indexer/test_lightning_indexer_baseline.py::test_indexer_perf_vs_aclnn
 lightning_indexer/test_lightning_indexer_baseline.py::test_indexer_perf_vs_aclnn[idx_dc_b1-k32768-r1-q1]
 lightning_indexer/test_lightning_indexer_baseline.py::test_indexer_perf_vs_aclnn[idx_dc_b32-k32768-r1-q1]
 lightning_indexer/test_lightning_indexer_baseline.py::test_indexer_perf_vs_aclnn[idx_dc_b64-k32768-r1-q1]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_case_configs_satisfy_kernel_constraints
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_perf_table_covers_upstream_all_cases
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_bf16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_bf16-HND]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_fp16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_fp8-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_fp8-HND]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_fp8-bf16cast]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_edge-bf16]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_edge-fp8-native]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_edge-fp8-cast]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_compact-lut-40cols]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_compact-linear-68cols]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_topk64]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_topk16-cols1]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_batch64]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_empty-requests]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_ragged-nonalign]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_long-single-q]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_fp16-HND]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_tile_mode_q4_q8_agree
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_dynamic_shape_kernel_cache_reuse
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_fp8_native_vs_bf16cast
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B1-Q1024-KV1024-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B1-Q1024-KV1024-T16-float8_e4m3fn-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B1-Q4096-KV4096-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B8-Q1024-KV4096-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B8-Q1024-KV4096-T16-float8_e4m3fn-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B16-Q512-KV4096-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B1-Q8192-KV8192-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B4-Q2048-KV2048-T16-bfloat16-HND]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B4-Q2048-KV2048-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B8-Q1024-KV1024-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B4-Q2048-KV2048-T16-float8_e4m3fn-HND]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B4-Q2048-KV2048-T16-float8_e4m3fn-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B4-Q2048-KV2048-T16-float16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B4-Q2048-KV2048-T64-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B8-Q8192-KV16384-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_perf[m3gqa_B64-Q1024-KV1024-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc[m3bl_B1-Q1024-KV1024-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc[m3bl_B4-Q2048-KV2048-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc[m3bl_B8-Q1024-KV1024-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc[m3bl_B8-Q1024-KV4096-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc[m3bl_B16-Q512-KV4096-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc[m3bl_B1-Q4096-KV4096-T16-bfloat16-NHD]
+m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc[m3bl_B1-Q8192-KV8192-T16-bfloat16-NHD]
 mha/test_mha.py::test_case_configs_satisfy_kernel_constraints
 mha/test_mha.py::test_mha_correctness[mha_static_q128-k128]
 mha/test_mha.py::test_mha_correctness[mha_static_q256-k256]

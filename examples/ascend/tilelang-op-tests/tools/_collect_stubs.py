@@ -96,6 +96,8 @@ def install():
             inference_mode=_GradCtx,
         )
     _ensure_module("torch_npu")
+    # numpy: m3_sparse_gqa 的 opst golden (对标场景生成) 顶层 import; 收集期仅需模块存在
+    _ensure_module("numpy")
     # torch.nn: compressor_fwd/reference.py 的冻结 Compressor 类在 exec 时需要
     # nn.Module 作为基类 (方法体内的 Linear/Parameter 运行期才触碰)
     nn, nn_stubbed = _ensure_module("torch.nn")
@@ -195,7 +197,7 @@ def install():
     profiler, _ = _ensure_module("tilelang.profiler")
     _set_default(profiler, do_bench=lambda *a, **k: None)
 
-    # ---- tvm (dsa kernel 依赖 from tvm import tirx) ----
+    # ---- tvm (dsa kernel 依赖 from tvm import tirx; m3_sparse_gqa 依赖 from tvm.target import Target) ----
     tvm, stubbed = _ensure_module("tvm")
     if stubbed:
         _set_default(
@@ -205,6 +207,14 @@ def install():
                 op=types.SimpleNamespace(Op=type("Op", (), {"get": staticmethod(lambda name: ("op", name))})),
             ),
         )
+    tvm_target, target_stubbed = _ensure_module("tvm.target")
+    if target_stubbed or not hasattr(tvm_target, "Target"):
+        _set_default(
+            tvm_target,
+            Target=lambda *args, **kwargs: types.SimpleNamespace(__enter__=lambda self: self,
+                                                                 __exit__=lambda self, *a: False),
+        )
+    _ensure_parent_attr("tvm", "target")
 
 
 install()

@@ -73,6 +73,8 @@ def _kernel_name(path: str, function: str) -> str:
         return "prepare+fused"
     if p.startswith("compressor_bwd/"):
         return "compressor_backward"
+    if p.startswith("m3_sparse_gqa/"):
+        return "attention_qtile_program"
     if p.startswith("lightning_indexer/"):
         return "decode_fused_kernel" if "decode" in function else "prefill_kernel"
     if p.startswith("mla/"):
