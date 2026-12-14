@@ -569,6 +569,9 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | FlashMLA bwd | `flashmla/test_flashmla_bwd_baseline.py` | `cann_ops_transformer.ops.sparse_flash_mla_grad` (AscendC SparseFlashMlaGrad) | ✅ 冷 L2 kernel-only 口径(PR 对比口径,ratio 可交叉验证 2.33x 等);4 条用例 |
 | FlashMLA bwd (do_bench) | `flashmla/test_flashmla_bwd_baseline_dobench.py` | 同上 | ✅ do_bench 全核口径(仓库统一口径,TL 数字与主测试 perf 直接对齐);4 条用例 |
 | RMSNorm | `rmsnorm/test_rmsnorm_baseline.py` | CANN RMSNorm / RMSNormGrad(ascend-transformer-boost) | 🔶 ops 侧 Python 入口探测式(atb / ascend_transformer_boost / torch_npu 候选),未适配时输出 [ops][probe] 诊断并 skip(TL 数字照常输出);10 条用例×fwd/bwd |
+| Lightning Indexer | `lightning_indexer/test_lightning_indexer_baseline.py` | `aclnnQuantLightningIndexerV2`(libopapi_transformer.so, native_acl ctypes 直绑) | 🔶 需 CANN ops-transformer 的 libopapi_transformer.so(可 `INDEXER_ACL_LIB` 指定);8 条用例(PR Report 对标表核心点) |
+| Compressor fwd | `compressor_fwd/test_compressor_fwd_baseline.py` | ops-transformer `compressor`(实测 CANN 9.3.0.B080 命中 `_compressor_forward`,schema 关键字绑定) | ✅ 已实测命中(9 条用例,全部来自 PR performance.csv,打印 CSV 参考值);未命中时 [baseline-probe] 诊断并 skip |
+| Compressor bwd | `compressor_bwd/test_compressor_bwd_baseline.py` | ops-transformer `compressor_grad`(实测命中 `_compressor_backward`: d_cmp_kv/softmax_score 参数名,无 out_cu_seqlens,4 张量返回) | ✅ schema 已实测适配(别名表含 dcmpkv/softmaxscore;shape 不符回退展平比较;调用失败打印诊断并 skip);7 条用例 |
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、H=1、同 seed 同输入、
   `softmax_scale=1/sqrt(D)`、`mask_mode=0` 全量注意力),双侧对齐 tilelang MHA 单头

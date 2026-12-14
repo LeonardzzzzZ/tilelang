@@ -14,6 +14,17 @@
 语义别名表 (归一化去下划线小写): x / wkv / wgate / d_cmp / softmax / kv /
 cmp_ratio / coff / cu_seqlens / out_cu_seqlens / seqused / start_pos.
 
+实测 schema (CANN 9.3.0.B080, cann_ops_transformer, 2026-12-14):
+    cann_ops_transformer::_compressor_backward(
+        Tensor d_cmp_kv, Tensor x, Tensor wkv, Tensor wgate,
+        Tensor softmax_score, Tensor kv, SymInt cmp_ratio,
+        Tensor? cu_seqlens=None, Tensor? seqused=None, Tensor? start_pos=None,
+        SymInt? coff=1, bool enable_ape=True) -> (Tensor, Tensor, Tensor, Tensor)
+    即 d_cmp 实参名 d_cmp_kv、softmax 实参名 softmax_score; 无 out_cu_seqlens
+    (native 按 cu_seqlens/seqused 自行推导窗口数); 4 路返回按 PR39 README
+    输出顺序 (d_x, d_wkv, d_wgate, d_ape) 位置绑定, shape 不符时回退展平比较,
+    仍不符则打印契约差异并 skip.
+
 用法:
     pytest compressor_bwd/test_compressor_bwd_baseline.py -v -s
     COMPRESSOR_BWD_NATIVE=0 pytest ...                     # 强制跳过
@@ -62,11 +73,13 @@ _ALIASES = {
     "wgate": "wgate",
     "wscore": "wgate",
     "dcmp": "d_cmp",
+    "dcmpkv": "d_cmp",
     "dcompressed": "d_cmp",
     "dcompress": "d_cmp",
     "grad": "d_cmp",
     "gradcmp": "d_cmp",
     "softmax": "softmax",
+    "softmaxscore": "softmax",
     "softmaxweight": "softmax",
     "attweights": "softmax",
     "probs": "softmax",
@@ -225,9 +238,12 @@ def test_compressor_bwd_perf_vs_ops_transformer(cfg, npu_device, native_op):
     native_module, qualified, op, schema = native_op
 
     meta = _meta_device(lengths, seg, r, c, npu_device)
-    values = dict(x=x, wkv=wkv, wgate=wgate, d_cmp=d_cmp, softmax=sm, kv=kv,
-                  cmp_ratio=r, coff=c, **meta)
-    bound = _bind(op, values)
+    # native 无 out_cu_seqlens 参数 (按 cu/seqused 自行推导); x 统一展平为 [T,H]
+    native_values = dict(x=x.reshape(T, H), wkv=wkv, wgate=wgate, d_cmp=d_cmp,
+                         softmax=sm, kv=kv, cmp_ratio=r, coff=c)
+    if "cu_seqlens" in meta:
+        native_values["cu_seqlens"] = meta["cu_seqlens"]
+    bound = _bind(op, native_values)
     if bound is None:
         us = _bench_us(tl_fn)
         print(f"[perf][tilelang] compressor_bwd_{tag}: {us:.3f} us (native 绑定失败, "
@@ -237,8 +253,14 @@ def test_compressor_bwd_perf_vs_ops_transformer(cfg, npu_device, native_op):
     def nat_fn():
         return op(**bound)
 
-    result = nat_fn()
-    torch.npu.synchronize()
+    try:
+        result = nat_fn()
+        torch.npu.synchronize()
+    except Exception as exc:
+        us = _bench_us(tl_fn)
+        print(f"[perf][tilelang] compressor_bwd_{tag}: {us:.3f} us "
+              f"(native 调用失败: {exc})")
+        pytest.skip(f"{qualified} 调用失败: {exc}")
     outs = [t for t in (result if isinstance(result, (tuple, list)) else [result])
             if torch.is_tensor(t)]
     if len(outs) != 4:
@@ -248,14 +270,17 @@ def test_compressor_bwd_perf_vs_ops_transformer(cfg, npu_device, native_op):
         pytest.skip(f"{qualified} 返回 {len(outs)} 张量, 期望 d_x/d_wkv/d_wgate/d_ape")
 
     # 一致性核对: native 与 tilelang (主测试已对 CPU 参考全检) 四路输出
-    # dtype/shape 不一致 → 契约差异, 打印后 skip; 一致 → 上游 99.5% 精度门
+    # 按 PR39 README 输出顺序位置绑定; shape 不同但 numel 相同 → 展平比较 (如 d_x 2D/3D)
     problems, contract_diff = [], []
     for name, got, want in zip(_OUTPUT_NAMES, outs, tl_out):
-        if got.shape != want.shape or got.dtype != want.dtype:
+        want_cmp = want
+        if got.shape != want.shape and got.numel() == want.numel():
+            want_cmp = want.reshape(got.shape)
+        if got.shape != want_cmp.shape or got.dtype != want_cmp.dtype:
             contract_diff.append(f"{name}: native {tuple(got.shape)} {got.dtype} vs "
                                  f"tilelang {tuple(want.shape)} {want.dtype}")
             continue
-        ok, report = _check_output(got.cpu(), want.cpu())
+        ok, report = _check_output(got.cpu(), want_cmp.cpu())
         print(f"[baseline] {tag} {name} native vs tilelang: {report} {'PASS' if ok else 'FAIL'}")
         if not ok:
             problems.append(f"{name}: {report}")
