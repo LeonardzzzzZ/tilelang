@@ -87,6 +87,7 @@ _ALIASES = {
     "savedkv": "kv",
     "kvstate": "kv",
     "compratio": "cmp_ratio",
+    "cmpratio": "cmp_ratio",
     "compressratio": "cmp_ratio",
     "ratio": "cmp_ratio",
     "coff": "coff",
