@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Compressor backward 性能基准: tilelang vs ops-transformer (compressor_grad).
+"""Compressor backward 性能基准: tilelang vs ops-transformer (compressor grad).
 
 对标算子: ops-transformer 中的 compressor grad 算子 (aclnnCompressorGrad).
-接口未知, 采用探测式流程 (同 RMSNorm/FlashMLA baseline 惯例):
-    1. 依次尝试 cann_ops_transformer_custom / cann_ops_transformer 包,
-       解析 torch.ops.cann_ops_transformer 命名空间下的候选 op 名;
-    2. 打印完整 schema, 按参数名别名表做关键字绑定;
-    3. 绑定成功 → 同 seed 同输入双侧对跑 (精度门 + do_bench A/B 交替);
-       绑定失败 → 打印诊断并 skip, 请回传 schema 输出后精确适配.
+探测方式对齐 compressor_fwd baseline (_probe_native):
+    1. 依次 importlib 导入 cann_ops_transformer_custom / cann_ops_transformer,
+       再导入其 .ops.attention.compressor 子模块触发包内算子注册与首调 JIT;
+    2. 从 torch.ops.cann_ops_transformer 命名空间按候选 op 名解析, 命中公开
+       wrapper 时优先绑实际内部算子 (仿 ascendc.select_operator, 绕开位置序不一致);
+    3. 打印命中 op 的完整 schema, 按参数名别名表做关键字绑定 (never positional);
+    4. 绑定成功 → 同 seed 同输入双侧对跑 (精度门 + do_bench A/B 交替);
+       任一环节失败 → 打印 [baseline-probe] 诊断并 skip, 请回传 schema 后精确适配.
 
 语义别名表 (归一化去下划线小写): x / wkv / wgate / d_cmp / softmax / kv /
 cmp_ratio / coff / cu_seqlens / out_cu_seqlens / seqused / start_pos.
@@ -40,7 +42,19 @@ except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 
 _BASELINE_CASES = [c for c in PERF_CASES if not c.get("large")]
-_OP_CANDIDATES = ("compressor_grad", "compressor_backward", "_compressor_backward", "compressor_bwd")
+_NAMESPACE = "cann_ops_transformer"
+# 候选 op 名 (公开 wrapper 在前); 命中公开名时由 _select_grad_operator 尝试绑实际内部算子
+_OP_CANDIDATES = ("compressor_grad", "compressor_backward", "compressor_bwd",
+                  "_compressor_grad", "_compressor_backward")
+# 公开 wrapper -> 可能的实际注册算子 (仿 ascendc.select_operator 的 compressor->_compressor_forward)
+_INNER_OF = {
+    "compressor_grad": ("_compressor_backward", "_compressor_grad"),
+    "compressor_backward": ("_compressor_backward", "_compressor_grad"),
+    "compressor_bwd": ("_compressor_backward", "_compressor_grad"),
+}
+
+# 子模块: 导入即触发包内 compressor/compressor_grad 的 torch 算子注册与首调 JIT
+_SUBMODULES = ("ops.attention.compressor", "ops.attention.compressor_grad")
 
 _ALIASES = {
     "x": "x",
@@ -74,49 +88,72 @@ _ALIASES = {
 }
 
 
+def _select_grad_operator(ops, name):
+    """公开 wrapper 命中时优先绑实际内部算子; 返回 (op, qualified_name, public_schema).
+
+    对齐 cf_ascendc.select_operator: 公开 Python wrapper 可能把位置参数转发进
+    顺序不同的实际注册算子, 这里直接绑内层算子, 由 _bind 走关键字, 杜绝错位.
+    """
+    requested = getattr(ops, name)
+    public_schema = str(requested.default._schema)
+    for inner in _INNER_OF.get(name, ()):
+        if hasattr(ops, inner):
+            return getattr(ops, inner), f"{_NAMESPACE}::{inner}", public_schema
+    return requested, f"{_NAMESPACE}::{name}", public_schema
+
+
 def _probe_grad():
-    """返回 (op, qualified_name, schema_str) 或 None."""
+    """返回 (module, qualified_name, op, schema_str) 或 None; 结构与日志对齐 fwd."""
     if os.environ.get("COMPRESSOR_BWD_NATIVE", "1") == "0":
         return None
     import importlib
 
-    modules = ([os.environ["COMPRESSOR_BWD_NATIVE_MODULE"]]
-               if os.environ.get("COMPRESSOR_BWD_NATIVE_MODULE")
-               else ["cann_ops_transformer_custom", "cann_ops_transformer"])
-    candidates = ([os.environ["COMPRESSOR_BWD_NATIVE_OP"]]
-                  if os.environ.get("COMPRESSOR_BWD_NATIVE_OP") else list(_OP_CANDIDATES))
+    if os.environ.get("COMPRESSOR_BWD_NATIVE_MODULE"):
+        modules = [os.environ["COMPRESSOR_BWD_NATIVE_MODULE"]]
+    else:
+        modules = ["cann_ops_transformer_custom", "cann_ops_transformer"]
+    if os.environ.get("COMPRESSOR_BWD_NATIVE_OP"):
+        candidates = [os.environ["COMPRESSOR_BWD_NATIVE_OP"]]
+    else:
+        candidates = list(_OP_CANDIDATES)
     for mod in modules:
         try:
             importlib.import_module(mod)
         except Exception as exc:
             print(f"[baseline-probe] import {mod} 失败: {exc}")
             continue
-        try:
-            importlib.import_module(mod + ".ops.attention.compressor")
-        except Exception as exc:
-            print(f"[baseline-probe] {mod}.ops.attention.compressor 导入失败: {exc}")
-        ns = getattr(torch.ops, "cann_ops_transformer", None)
-        if ns is None:
-            print("[baseline-probe] torch.ops.cann_ops_transformer 命名空间不存在")
-            continue
-        members = [n for n in dir(ns) if "compress" in n.lower()]
-        print(f"[baseline-probe] {mod}: 命名空间 compressor* 成员 = {members}")
-        for name in candidates:
-            op = getattr(ns, name, None)
-            if op is None:
-                continue
+        # 触发子模块注册 (某个不存在不致命, 另一个可能已把 grad 算子注册进命名空间)
+        for sub in _SUBMODULES:
             try:
-                schema = str(op.default._schema)
+                importlib.import_module(f"{mod}.{sub}")
+            except Exception as exc:
+                print(f"[baseline-probe] import {mod}.{sub} 失败: {exc}")
+        ops = getattr(torch.ops, _NAMESPACE, None)
+        if ops is None:
+            print(f"[baseline-probe] {mod}: torch.ops.{_NAMESPACE} 命名空间不存在")
+            continue
+        hit = False
+        for name in candidates:
+            if not hasattr(ops, name):
+                continue
+            hit = True
+            try:
+                op, qualified, schema = _select_grad_operator(ops, name)
             except Exception as exc:
                 print(f"[baseline-probe] {name} schema 读取失败: {exc}")
                 continue
-            print(f"[baseline-probe] 命中 op cann_ops_transformer::{name}\n  schema: {schema}")
-            return op, f"cann_ops_transformer::{name}", schema
+            print(f"[baseline-probe] {mod} -> {qualified}\n  schema: {schema}")
+            return mod, qualified, op, schema
+        members = [n for n in dir(ops) if "compress" in n.lower()]
+        if hit:
+            print(f"[baseline-probe] {mod}: 候选 op 均 schema 读取失败; compressor* 成员 = {members}")
+        else:
+            print(f"[baseline-probe] {mod}: 未命中候选 {candidates}; compressor* 成员 = {members}")
     return None
 
 
 def _bind(op, values):
-    """按 schema 参数名绑定语义值; 未知必填参数返回 None."""
+    """按 schema 参数名绑定语义值; 未知必填参数/类型错配返回 None (对齐 ascendc.schema_kwargs)."""
     bound, seen = {}, set()
     for arg in op.default._schema.arguments:
         key = _ALIASES.get(arg.name.replace("_", "").lower())
@@ -134,7 +171,13 @@ def _bind(op, values):
                 continue
             print(f"[baseline-probe] 缺少语义输入 {key} — 需要人工适配")
             return None
-        bound[arg.name] = values[key]
+        value = values[key]
+        kind = str(arg.type)
+        if ("Tensor" in kind and isinstance(value, (int, bool))) or (
+                kind in ("int", "bool") and value is not None and not isinstance(value, (int, bool))):
+            print(f"[baseline-probe] 类型错配 {arg.name}: {kind}; 语义键={key}")
+            return None
+        bound[arg.name] = value
     return bound
 
 
@@ -179,7 +222,7 @@ def test_compressor_bwd_perf_vs_ops_transformer(cfg, npu_device, native_op):
         us = _bench_us(tl_fn)
         print(f"[perf][tilelang] compressor_bwd_{tag}: {us:.3f} us (native 不可用, 仅 TL)")
         pytest.skip("ops-transformer compressor_grad 不可用 (见 [baseline-probe] 诊断)")
-    op, qualified, schema = native_op
+    native_module, qualified, op, schema = native_op
 
     meta = _meta_device(lengths, seg, r, c, npu_device)
     values = dict(x=x, wkv=wkv, wgate=wgate, d_cmp=d_cmp, softmax=sm, kv=kv,
@@ -189,7 +232,7 @@ def test_compressor_bwd_perf_vs_ops_transformer(cfg, npu_device, native_op):
         us = _bench_us(tl_fn)
         print(f"[perf][tilelang] compressor_bwd_{tag}: {us:.3f} us (native 绑定失败, "
               f"请把上方 schema 回传适配)")
-        pytest.skip(f"{qualified} 参数绑定失败 — 需人工适配 schema")
+        pytest.skip(f"{native_module} -> {qualified} 参数绑定失败 — 需人工适配 schema")
 
     def nat_fn():
         return op(**bound)
