@@ -21,9 +21,10 @@ cmp_ratio / coff / cu_seqlens / out_cu_seqlens / seqused / start_pos.
         Tensor? cu_seqlens=None, Tensor? seqused=None, Tensor? start_pos=None,
         SymInt? coff=1, bool enable_ape=True) -> (Tensor, Tensor, Tensor, Tensor)
     即 d_cmp 实参名 d_cmp_kv、softmax 实参名 softmax_score; 无 out_cu_seqlens
-    (native 按 cu_seqlens/seqused 自行推导窗口数); 4 路返回按 PR39 README
-    输出顺序 (d_x, d_wkv, d_wgate, d_ape) 位置绑定, shape 不符时回退展平比较,
-    仍不符则打印契约差异并 skip.
+    (native 按 cu_seqlens/seqused 自行推导窗口数); dCmpKv 必须与 x 同 dtype
+    (BF16/FP16, 不支持 FP32, tilelang 的 FP32 d_cmp 属扩展能力); 4 路返回按
+    PR39 README 输出顺序 (d_x, d_wkv, d_wgate, d_ape) 位置绑定, shape 不符时
+    回退展平比较, 仍不符则打印契约差异并 skip.
 
 用法:
     pytest compressor_bwd/test_compressor_bwd_baseline.py -v -s
@@ -223,7 +224,9 @@ def test_compressor_bwd_perf_vs_ops_transformer(cfg, npu_device, native_op):
     x = torch.randn(shape, dtype=torch.bfloat16, device=npu_device)
     wkv = (torch.randn(c * D, H, device=npu_device) * H**-0.5).to(torch.bfloat16)
     wgate = (torch.randn(c * D, H, device=npu_device) * H**-0.5).to(torch.bfloat16)
-    d_cmp = torch.randn(M, D, dtype=torch.float32, device=npu_device)
+    # 实测: aclnnCompressorGrad 仅支持 dCmpKv 与 x 同 dtype (BF16/FP16),
+    # FP32 d_cmp 是 tilelang kernel 的扩展能力, native 侧 EZ1009 拒绝 -> 对标统一 BF16
+    d_cmp = torch.randn(M, D, dtype=torch.bfloat16, device=npu_device)
     sm = torch.randn(M, window, D, device=npu_device).softmax(dim=1)
     kv = torch.randn(M, window, D, device=npu_device)
 
