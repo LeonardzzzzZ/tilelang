@@ -346,7 +346,7 @@ def test_compressor_fwd_contract_validation(npu_device):
                        dev[6], dev[7], r=4, c=2, D=128)
     with pytest.raises(ValueError, match="alias"):
         outs = {
-            "compressed": torch.empty(2, 128, device=npu_device),
+            "compressed": torch.empty(3, 128, device=npu_device),  # capacity=min(T, T//r+N)=3
             "out_cu_seqlens": torch.empty(2, dtype=torch.int32, device=npu_device),
             "kv_state_out": dev[6],  # 与输入别名
             "score_state_out": torch.empty(1, 8, 256, device=npu_device),
