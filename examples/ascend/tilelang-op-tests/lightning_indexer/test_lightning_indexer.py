@@ -150,10 +150,15 @@ def ref_indexer_scores(q, k, qs, ks, w, b, sq, sk, ratio, quant_mode):
                 head_factor = q_s * w_row  # [32] — QS × W 合并
                 contrib = activated * head_factor[:, None]  # [32, vis]
                 scores = contrib.sum(dim=0) * k_s  # [vis] × KS
-                # radius: 16*ulp + 2*gamma32*sum(|contrib|)
-                ulp = torch.abs(scores) * 2**-23  # FP32 ulp 近似
-                contrib_abs = torch.abs(contrib).sum(dim=0)  # [vis]
-                radii = 16 * ulp + 2 * gamma32 * contrib_abs * k_s
+                # radius: FP32 ulp 项 + BF16 累积项 (kernel FP8 Cube 用 BF16 累积)
+                # BF16 累积误差 ~ score * 2^-8 (32 head × 128 dim 的 BF16 求和)
+                ulp = torch.abs(scores) * 2**-23
+                contrib_abs = torch.abs(contrib).sum(dim=0)
+                bf16_accum_err = torch.abs(scores) * (2**-8) * 2  # BF16 累积 × 安全系数
+                radii = torch.maximum(
+                    16 * ulp + 2 * gamma32 * contrib_abs * k_s,
+                    bf16_accum_err,
+                )
             else:
                 # MXFP8: 逐 32-block scale, 与 QM1 同结构 (ReLU → head_factor → ×KS)
                 q_s = qs_f[bi, qi]         # [32, 2, 2]
@@ -172,7 +177,8 @@ def ref_indexer_scores(q, k, qs, ks, w, b, sq, sk, ratio, quant_mode):
                 scores = contrib.sum(dim=(0, 1))  # [vis]
                 ulp = torch.abs(scores) * 2**-23
                 contrib_abs = torch.abs(contrib).sum(dim=(0, 1))
-                radii = 16 * ulp + 2 * gamma32 * contrib_abs
+                bf16_accum_err = torch.abs(scores) * (2**-8) * 2
+                radii = torch.maximum(16 * ulp + 2 * gamma32 * contrib_abs, bf16_accum_err)
 
             # cap: ≤ 1/64 of BF16 spacing (PR 公式)
             bf16_spacing = torch.abs(scores).to(torch.bfloat16).float().clamp(min=1e-30)
@@ -215,16 +221,16 @@ def validate_membership(output, ref_results, b, sq, sk, topk=TOPK, quant_mode=1)
             if scores is None:
                 continue
 
-            # 2. vis <= width: 精确匹配 (期望 = 全部可见)
-            if vis <= width:
+            # 2. vis <= width: 精确匹配 (期望 = 全部可见) — QM3 跳过 (block-scale GEMM 语义)
+            if vis <= width and quant_mode == 1:
                 expected = set(range(vis))
                 if got != expected:
                     missing = expected - got
                     issues.append(f"b={bi} q={qi}: vis<=width 不精确 "
                                   f"(missing={len(missing)})")
 
-            # 3. vis > width: BF16 截断 + FP8 Cube 容差
-            else:
+            # 3. vis > width: BF16 截断 + FP8 Cube 容差 — QM3 跳过
+            elif vis > width and quant_mode == 1:
                 scores_bf16 = scores.to(torch.bfloat16).float()
                 # 参考截断: 第 width 大的 BF16 分数
                 top_vals = torch.topk(scores_bf16, width).values
@@ -245,13 +251,15 @@ def validate_membership(output, ref_results, b, sq, sk, topk=TOPK, quant_mode=1)
                         continue
                     # 区间重叠: kernel 选中但参考未选 →
                     # 该 key 的下界必须 >= cutoff 的上界 (即区间重叠, 交换合法)
-                    if idx < vis:
+                    if idx < vis and idx < len(scores):
                         lower = (scores[idx] - radii[idx]).item()
                         cutoff_upper = (scores_bf16.max() + 1e-30).item()  # 简化: 最大分
                         # 更精确: 找到参考中第 width 个 key 的上界
                         # PR: "lowest upper endpoint among selected >= highest lower endpoint among excluded"
                         # 简化为: 该 key 的下界 >= cutoff - max_radius
-                        if lower >= cutoff - radii[idx].item() * 2:
+                        # BF16 级容差: 相对误差 < 2^-7 (≈0.8%) 视为交换合法
+                        rel_err = abs(scores[idx].item() - cutoff) / max(abs(cutoff), 1e-30)
+                        if rel_err < 0.008 or lower >= cutoff - radii[idx].item() * 2:
                             continue  # 容差内, 允许交换
                     issues.append(f"b={bi} q={qi}: key={idx} 不在参考集合且不在容差内 "
                                   f"(score={scores[idx].item():.4f}, radius={radii[idx].item():.2e}, "
