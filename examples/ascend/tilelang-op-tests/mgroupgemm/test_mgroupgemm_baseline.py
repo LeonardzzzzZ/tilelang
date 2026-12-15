@@ -40,7 +40,7 @@ try:
 except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 
-_BASELINE_CASES = [c for c in PERF_CASES if not c.get("large") and not c.get("fp8")]
+_BASELINE_CASES = PERF_CASES   # 与主测试 perf 表同集 (bf16×2 + fp8×2 + m1024 + large×1)
 _SCAN_WORDS = ("grouped", "matmul", "mc2")
 
 
@@ -102,8 +102,9 @@ def _probe():
 # native 调用适配 (torch.ops schema 为 ground truth; 无 schema 时盲试常见签名族)
 # ---------------------------------------------------------------------------
 
-def _make_calls(fn, x2d, x_groups, w3d, w_groups, gl_cumsum, gl_counts, names):
-    """按 schema 真实参数名生成调用候选队列 (单张量/多张量 × split_item 显式/默认)."""
+def _make_calls(fn, x2d, x_groups, w3d, w_groups, gl_cumsum, gl_counts, names,
+                fp8=False, sfb_groups=None, sfb_3d=None):
+    """按 schema 真实参数名生成调用队列; fp8 场景追加 scale 形态变体."""
     out = []
     if not names:
         return out
@@ -114,6 +115,20 @@ def _make_calls(fn, x2d, x_groups, w3d, w_groups, gl_cumsum, gl_counts, names):
             out.append((lambda fn=fn, spec=spec: fn(**spec), desc))
 
     base = dict(bias=None, group_type=0, act_type=0, output_dtype=torch.bfloat16)
+    if fp8:
+        # 静态量化(T-C/per-channel): scale 与 weight 同长度, FLOAT32; 另试 per-tensor
+        bind("fp8-3Dw+pc-scale", {**base, "x": [x2d], "weight": [w3d],
+                                  "scale": sfb_3d, "group_list": gl_cumsum,
+                                  "group_list_type": 0, "split_item": 3})
+        bind("fp8-3Dw+pt-scale", {**base, "x": [x2d], "weight": [w3d],
+                                  "scale": [torch.ones(1, 1, dtype=torch.float32,
+                                                       device=x2d.device)],
+                                  "group_list": gl_cumsum,
+                                  "group_list_type": 0, "split_item": 3})
+        bind("fp8-multiw+pc", {**base, "x": x_groups, "weight": w_groups,
+                               "scale": sfb_groups, "group_list": gl_cumsum,
+                               "group_list_type": 0, "split_item": 3})
+        return out
     bind("3Dw+split3+odt", {**base, "x": [x2d], "weight": [w3d],
                             "group_list": gl_cumsum, "group_list_type": 0, "split_item": 3})
     bind("3Dw+split2+odt", {**base, "x": [x2d], "weight": [w3d],
@@ -191,7 +206,10 @@ def _as_matrix(out, m_total, N):
 def test_mgroupgemm_perf_vs_grouped_matmul(cfg, npu_device, native_entry):
     """tilelang m_grouped_bf16_gemm_nt vs aclnnGroupedMatmulV5 (M 轴分组同数据)."""
     tag = f"mgbl_{cfg['label']}"
-    built = _build_grouped(cfg)
+    if cfg.get("large") and os.environ.get("MGEMM_LARGE") != "1":
+        pytest.skip("设置 MGEMM_LARGE=1 启用 m64k 大点对标")
+    fp8 = bool(cfg.get("fp8", False))
+    built = _build_grouped(cfg, fp8=fp8)
     m_alloc, N, K = built["m_alloc"], built["N"], built["K"]
     bounds = built["bounds"]
     mgs = [e - s for s, e in bounds]
@@ -201,7 +219,15 @@ def test_mgroupgemm_perf_vs_grouped_matmul(cfg, npu_device, native_entry):
     b3 = built["b"].to(npu_device)         # [G, N, K]
     layout = built["layout"].to(npu_device)
     d_tl = torch.empty((m_alloc, N), dtype=torch.bfloat16, device=npu_device)
-    tl_fn = lambda: m_grouped_bf16_gemm_nt_contiguous(a, b3, d_tl, layout)  # noqa: E731
+    if fp8:
+        sfa = built["sfa"].to(npu_device)
+        sfb = built["sfb"].to(npu_device)
+
+        def tl_fn(sfa=sfa, sfb=sfb):
+            return m_grouped_fp8_gemm_nt_contiguous((a, sfa), (b3, sfb), d_tl, layout)
+    else:
+        def tl_fn():
+            return m_grouped_bf16_gemm_nt_contiguous(a, b3, d_tl, layout)
     tl_fn()
     torch.npu.synchronize()
 
@@ -223,7 +249,13 @@ def test_mgroupgemm_perf_vs_grouped_matmul(cfg, npu_device, native_entry):
                              dtype=torch.int64, device=npu_device)
     gl_counts = torch.tensor(mgs, dtype=torch.int64, device=npu_device)
     x_groups = [x_dense[o:o + mg].contiguous() for o, mg in
-                zip(__import__("itertools").accumulate([0] + mgs), mgs)]
+                zip(itertools.accumulate([0] + mgs), mgs)]
+    if fp8:  # native 静态量化 scale: 单位 per-channel / per-tensor 两种形态
+        sfb_groups = [torch.ones(N, dtype=torch.float32, device=npu_device)
+                      for _ in mgs]
+        sfb_3d = [torch.ones(len(mgs), N, dtype=torch.float32, device=npu_device)]
+    else:
+        sfb_groups = sfb_3d = None
 
     for vdesc, w3v, w_groups in (
         ("w3(g,N,K)", b3, [b3[g] for g in range(len(mgs))]),
@@ -231,7 +263,8 @@ def test_mgroupgemm_perf_vs_grouped_matmul(cfg, npu_device, native_entry):
          [b3[g].transpose(0, 1).contiguous() for g in range(len(mgs))]),
     ):
         for cand, kdesc in _make_calls(fn, x_dense, x_groups, w3v, w_groups,
-                                       gl_cumsum, gl_counts, schema_args):
+                                       gl_cumsum, gl_counts, schema_args,
+                                       fp8=fp8, sfb_groups=sfb_groups, sfb_3d=sfb_3d):
             try:
                 out = cand()
                 torch.npu.synchronize()
