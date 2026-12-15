@@ -94,8 +94,11 @@ def _derive_teacher_and_grad(q_cpu, k_cpu, w_cpu, idx_cpu, scale=1.0, chunk=4096
             for t0 in range(0, S_q, chunk):
                 t1 = min(S_q, t0 + chunk)
                 sl = (slice(b, b + 1), slice(t0, t1))
+                # 统一 FP32: ref_fwd 内部 einsum 要求 q/k/w 同 dtype (BF16 q/k + FP32 w 会报
+                # "expected m1 and m2 to have the same dtype")
                 I = ref_lightning_indexer_sparse_fwd(
-                    q_cpu[sl], k_cpu[b:b + 1], w_cpu[sl], idx_cpu[sl], scale=scale)
+                    q_cpu[sl].float(), k_cpu[b:b + 1].float(), w_cpu[sl],
+                    idx_cpu[sl], scale=scale)
                 m = I.masked_fill(~valid[sl], float("-inf"))
                 y[sl] = torch.softmax(m, dim=-1).nan_to_num(0.0)
         dI = y * p.sum(-1, keepdim=True) - p
