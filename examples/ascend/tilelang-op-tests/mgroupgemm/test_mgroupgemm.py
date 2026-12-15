@@ -72,15 +72,15 @@ MG_CASES = [
     # 单组满铺 / 边界对齐
     dict(label="g1-full", ends=[1024], N=256, K=128),
     dict(label="end-on-align", ends=[256, 512], N=256, K=128),      # 组间零间隙
-    dict(label="zero-gap-group", ends=[300, 300, 560], N=256, K=128),  # 空组 M_g=0
-    dict(label="gaps-mixed", ends=[17, 289, 300, 1540], N=256, K=128),
+    dict(label="zero-gap-group", ends=[256, 256, 560], N=256, K=128),   # 空组 M_g=0
+    dict(label="gaps-mixed", ends=[17, 289, 560, 1540], N=256, K=128),
     # G 边界
     dict(label="g1-single", ends=[257], N=128, K=64),
-    dict(label="g127-many", ends=[(g + 1) * 17 for g in range(127)], N=128, K=64),
+    dict(label="g127-many", ends=[(g + 1) * 1024 for g in range(127)], N=128, K=64),
     # 默认工作负载尺寸 (N4096/K1536, 规格建议值)
     dict(label="wl-g8", ends=[768, 1536, 2304, 3072, 3840, 4608, 5376, 6144],
          N=N_DEF, K=K_DEF),
-    dict(label="wl-g8-uneven", ends=[129, 1540, 1541, 3072, 3073, 4610, 5380, 8192],
+    dict(label="wl-g8-uneven", ends=[129, 1540, 1795, 3072, 3330, 4610, 5380, 8192],
          N=N_DEF, K=K_DEF),
     # dtype 输出与 FP8 分支由独立参数化测试覆盖 (下方)
 ]
@@ -126,8 +126,8 @@ def validate_case_cfg(cfg: dict) -> None:
         raise ValueError(f"[{tag}] M_alloc={m_alloc} 非法 (需 %256==0)")
     for s, e in bounds:
         if not 0 <= s <= e:
-            raise ValueError(f"[{tag}] 分组边界非法 start={s} end={e}")
-    if any(b[1] > a[1] for a, b in zip(bounds, bounds[1:])):
+            raise ValueError(f"[{tag}] 分组边界非法 start={s} end={e} (需 end_g >= align(end_(g-1)))")
+    if any(b[1] < a[1] for a, b in zip(bounds, bounds[1:])):
         raise ValueError(f"[{tag}] ends 非单调")
 
 
