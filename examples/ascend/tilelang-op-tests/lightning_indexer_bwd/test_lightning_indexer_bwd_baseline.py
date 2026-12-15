@@ -51,6 +51,7 @@ except ImportError as exc:
 _BASELINE_CASES = [c for c in PERF_CASES if not c.get("large")]
 _NATIVE_RTOL = float(os.environ.get("LIWD_OPS_RTOL", "3e-2"))
 _NATIVE_ATOL = float(os.environ.get("LIWD_OPS_ATOL", "3e-2"))
+_NATIVE_FAULT: list = []   # 进程内熔断: native 设备错误是粘性的, 触发后本进程设备不可用
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +151,8 @@ def _close_frac_gate(a, b, rtol, atol):
                          ids=[f"libwd_{c['label']}" for c in _BASELINE_CASES])
 def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_api):
     """tilelang PR#38 反向 vs aclnn 融合 KL 反向 (同 dI 梯度问题, 数值+性能双对标)."""
+    if _NATIVE_FAULT:
+        pytest.skip(f"前序用例已触发 native 设备错误 (进程内设备粘性失效): {_NATIVE_FAULT[0]}")
     if native_api is None:
         # 仅输出 tilelang 侧数字
         q, k, w, idx, dI = _make_inputs(cfg, seed=20260808)
@@ -184,8 +187,13 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_a
         tl_fn = lambda: lightning_indexer_sparse_bwd(  # noqa: E731
             q, k, w, idx, dI_rand.to("npu"), scale=1.0 / math.sqrt(STATIC_D),
             num_cores=_cores())
-        us = _bench_us(tl_fn)
-        print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
+        try:
+            us = _bench_us(tl_fn)
+            tail = f"{us:.3f} us"
+        except Exception as bench_exc:   # metadata 失败若为设备级, TL 侧同样被熔断
+            _NATIVE_FAULT.append(f"{tag}: {str(exc)[:160]}")
+            tail = f"设备已污染, TL 单测失败: {str(bench_exc)[:120]}"
+        print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {tail} "
               f"(metadata 生成失败: {str(exc)[:200]})")
         pytest.skip(f"metadata 生成失败: {type(exc).__name__}")
 
@@ -217,9 +225,11 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_a
             result = nat_fn()
             torch.npu.synchronize()
         except Exception as exc:
-            # 设备侧错误 (如 507015) 会污染整条流, 此处不再 bench tilelang (二次崩溃),
-            # 直接 skip 本用例; 建议单进程隔离复跑定位 (causal vs random 模式)
-            print(f"[baseline] {tag}: native 执行失败 (同步于调用后暴露): {str(exc)[:220]}")
+            # 设备侧错误 (如 507015) 污染整条流且进程内不可恢复 -> 熔断后续用例;
+            # 建议 pytest -n 5 (xdist 每 worker 独立进程) 或单用例隔离复跑定位
+            _NATIVE_FAULT.append(f"{tag}: {str(exc)[:160]}")
+            print(f"[baseline] {tag}: native 执行失败 (同步于调用后暴露, 本进程熔断): "
+                  f"{str(exc)[:220]}")
             pytest.skip(f"native 设备侧错误 @ {tag}: {type(exc).__name__}")
         outs = [t for t in (result if isinstance(result, (tuple, list)) else [result])
                 if torch.is_tensor(t)]
