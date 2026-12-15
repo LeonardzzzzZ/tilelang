@@ -102,30 +102,32 @@ def _probe():
 # native 调用适配 (torch.ops schema 为 ground truth; 无 schema 时盲试常见签名族)
 # ---------------------------------------------------------------------------
 
-def _make_calls(fn, x2d, w3d, gl, glt, names):
-    """返回 [(call, desc), ...] 候选队列: schema 精确绑定优先, 其次常见签名族."""
+def _make_calls(fn, x2d, x_groups, w3d, w_groups, gl_cumsum, gl_counts, names):
+    """按 schema 真实参数名生成调用候选队列 (单张量/多张量 × split_item 显式/默认)."""
     out = []
-    table = {"x": [x2d], "weight": [w3d], "bias": None, "group_list": gl,
-             "group_type": 0, "group_list_type": glt, "out_dtype": torch.bfloat16}
-    if names:
-        spec = {k: v for k, v in table.items() if k in names}
-        if "x" in spec and "weight" in spec:
-            out.append((lambda fn=fn, spec=spec: fn(**spec),
-                        "schema:" + ",".join(sorted(spec))))
+    if not names:
         return out
-    blind = [
-        ("kw(bias/glt/out_dtype)", dict(x=[x2d], weight=[w3d], bias=None, group_type=0,
-                                        group_list_type=glt, group_list=gl,
-                                        out_dtype=torch.bfloat16)),
-        ("kw(bias_list/out_dtype)", dict(x=[x2d], weight=[w3d], bias_list=None,
-                                         group_type=0, group_list_type=glt, group_list=gl,
-                                         out_dtype=torch.bfloat16)),
-        ("kw(min)", dict(x=[x2d], weight=[w3d], group_list=gl, group_type=0)),
-    ]
-    for desc, spec in blind:
-        out.append((lambda fn=fn, spec=spec: fn(**spec), desc))
-    args = ([x2d], [w3d], None, gl, 0)
-    out.append((lambda fn=fn, args=args: fn(*args), "pos5"))
+
+    def bind(desc, kw):
+        spec = {k: v for k, v in kw.items() if k in names}
+        if "x" in spec and "weight" in spec:
+            out.append((lambda fn=fn, spec=spec: fn(**spec), desc))
+
+    base = dict(bias=None, group_type=0, act_type=0, output_dtype=torch.bfloat16)
+    bind("3Dw+split3+odt", {**base, "x": [x2d], "weight": [w3d],
+                            "group_list": gl_cumsum, "group_list_type": 0, "split_item": 3})
+    bind("3Dw+split2+odt", {**base, "x": [x2d], "weight": [w3d],
+                            "group_list": gl_cumsum, "group_list_type": 0, "split_item": 2})
+    bind("3Dw+counts+split3", {**base, "x": [x2d], "weight": [w3d],
+                               "group_list": gl_counts, "group_list_type": 1, "split_item": 3})
+    bind("3Dw+default-split", {**base, "x": [x2d], "weight": [w3d],
+                               "group_list": gl_cumsum, "group_list_type": 0})
+    bind("multiw+split3", {**base, "x": x_groups, "weight": w_groups,
+                           "group_list": gl_cumsum, "group_list_type": 0, "split_item": 3})
+    bind("multiw+default", {**base, "x": x_groups, "weight": w_groups,
+                            "group_list": gl_cumsum, "group_list_type": 0})
+    bind("multiw+counts", {**base, "x": x_groups, "weight": w_groups,
+                           "group_list": gl_counts, "group_list_type": 1, "split_item": 3})
     return out
     for desc, spec, kind in attempts:
         try:
@@ -171,13 +173,16 @@ def _bench_us(fn):
     return (prof.dur_ns / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
 
 
-def _first_tensor(out):
+def _as_matrix(out, m_total, N):
+    """归一化输出: 单张量 / 单元素 tuple / 多张量按序拼接 → [m_total, N]."""
     if torch.is_tensor(out):
-        return out
-    if isinstance(out, (tuple, list)):
-        for t in out:
-            if torch.is_tensor(t):
-                return t
+        return out.reshape(-1, N) if out.numel() == m_total * N else None
+    if isinstance(out, (list, tuple)):
+        ts = [t for t in out if torch.is_tensor(t)]
+        if len(ts) == 1:
+            return _as_matrix(ts[0], m_total, N)
+        if ts and all(t.shape[-1] == N for t in ts) and sum(t.shape[0] for t in ts) == m_total:
+            return torch.cat([t.reshape(-1, N) for t in ts], 0)
     return None
 
 
@@ -217,27 +222,29 @@ def test_mgroupgemm_perf_vs_grouped_matmul(cfg, npu_device, native_entry):
     gl_cumsum = torch.tensor(list(itertools.accumulate(mgs)),
                              dtype=torch.int64, device=npu_device)
     gl_counts = torch.tensor(mgs, dtype=torch.int64, device=npu_device)
-    w3d_t = b3.transpose(1, 2).contiguous()
+    x_groups = [x_dense[o:o + mg].contiguous() for o, mg in
+                zip(__import__("itertools").accumulate([0] + mgs), mgs)]
 
-    for vdesc, wv, glv, glt in (
-        ("w(g,N,K) cumsum/glt0", b3, gl_cumsum, 0),
-        ("w(g,N,K) counts/glt1", b3, gl_counts, 1),
-        ("w(g,K,N) cumsum/glt0", w3d_t, gl_cumsum, 0),
-        ("w(g,K,N) counts/glt1", w3d_t, gl_counts, 1),
+    for vdesc, w3v, w_groups in (
+        ("w3(g,N,K)", b3, [b3[g] for g in range(len(mgs))]),
+        ("w3(g,K,N)", b3.transpose(1, 2).contiguous(),
+         [b3[g].transpose(0, 1).contiguous() for g in range(len(mgs))]),
     ):
-        for cand, kdesc in _make_calls(fn, x_dense, wv, glv, glt, schema_args):
+        for cand, kdesc in _make_calls(fn, x_dense, x_groups, w3v, w_groups,
+                                       gl_cumsum, gl_counts, schema_args):
             try:
                 out = cand()
                 torch.npu.synchronize()
             except Exception as exc:
-                errors.append(f"{vdesc}[{kdesc}]: {str(exc)[:150]}")
+                errors.append(f"{vdesc}[{kdesc}]: {str(exc)[:400]}")
                 continue
-            got = _first_tensor(out)
-            if got is None or got.numel() != m_total * N:
-                errors.append(f"{vdesc}[{kdesc}]: 输出 "
-                              f"{None if got is None else tuple(got.shape)} != ({m_total},{N})")
+            got = _as_matrix(out, m_total, N)
+            if got is None:
+                shapes = (type(out).__name__ if not torch.is_tensor(out)
+                          else tuple(out.shape))
+                errors.append(f"{vdesc}[{kdesc}]: 输出无法归一为 ({m_total},{N}): {shapes}")
                 continue
-            call, y, desc = cand, got.reshape(m_total, N), f"{vdesc} [{kdesc}]"
+            call, y, desc = cand, got, f"{vdesc} [{kdesc}]"
             break
         if call is not None:
             break
