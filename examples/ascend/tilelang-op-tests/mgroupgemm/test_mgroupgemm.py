@@ -188,11 +188,15 @@ def _build_grouped(cfg, seed=7, d_dtype=None, fp8=False, scale_pow=0, packed_int
         ref_a, ref_b = a_q.float(), b_q.float()
 
     # 精确参考: d[start:end] = (a * scale) @ (b * scale).T 逐组
+    # 小整数点积的 FP32 和是精确整数; 整数 |s|>256 在 BF16 不可精确表示,
+    # 需与 kernel 一样做最终一次 BF16 RTNE (上游 expected.bfloat16() 口径)
     ref_rows = (ref_a * scale_eff).view(m_alloc, K)
     expected = torch.full((m_alloc, N), float("nan"), dtype=torch.float32)
     for g, (s, e) in enumerate(bounds):
         if e > s:
             expected[s:e] = ref_rows[s:e] @ (ref_b[g] * scale_eff).T
+    if d_dtype is torch.bfloat16:
+        expected = expected.bfloat16().float()
     return dict(a=a_q, b=b_q, sfa=sfa, sfb=sfb, layout=layout, bounds=bounds,
                 m_alloc=m_alloc, N=N, K=K, d_dtype=d_dtype, expected=expected, fp8=fp8,
                 packed_int16=packed_int16)
