@@ -270,7 +270,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | Compressor fwd | —(仅全局) | —(仅全局) | `COMPRESSOR_FWD_NATIVE=0` | `COMPRESSOR_FWD_NATIVE_MODULE`/`COMPRESSOR_FWD_NATIVE_OP`(wheel 模块/op 名)、`COMPRESSOR_FWD_BENCH_BACKEND`、`COMPRESSOR_LARGE=1`(大 T 精度) |
 | Compressor bwd | —(仅全局) | —(仅全局) | `COMPRESSOR_BWD_NATIVE=0` | `COMPRESSOR_BWD_NATIVE_MODULE`/`COMPRESSOR_BWD_NATIVE_OP`、`COMPRESSOR_BWD_BENCH_BACKEND`、`COMPRESSOR_BWD_LARGE=1`(大 T 用例) |
 | M3 Sparse GQA(对标) | —(仅全局) | —(仅全局) | `M3GQA_OPS_BASELINE=0` | `M3GQA_OPS_INNER_PRECISE`(native 精度档,默认4)、`M3GQA_BENCH_BACKEND`、`M3GQA_LARGE=1`(4k/8k 大场景) |
-| Lightning Indexer bwd | —(仅全局) | —(仅全局) | `LIWD_OPS_BASELINE=0` | `LIWD_OPS_MODULE`/`LIWD_OPS_OP`、`LIBWD_BENCH_BACKEND`、`LIBWD_LARGE=1`(64k/1M 上界)、`LIBWD_COMPILE_AUDIT=1`(离线 CCE 审计) |
+| Lightning Indexer bwd | —(仅全局) | —(仅全局) | `LIWD_OPS_BASELINE=0` | `LIWD_OPS_RTOL`/`LIWD_OPS_ATOL`(数值门覆盖)、`LIBWD_BENCH_BACKEND`、`LIBWD_LARGE=1`(64k/1M 上界)、`LIBWD_COMPILE_AUDIT=1`(离线 CCE 审计) |
 
 其他:`MIXED_WORKER_TIMEOUT`(混合部署 worker 超时秒数,默认 900)。
 
@@ -588,7 +588,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | Compressor fwd | `compressor_fwd/test_compressor_fwd_baseline.py` | ops-transformer `compressor`(实测 CANN 9.3.0.B080 命中 `_compressor_forward`,schema 关键字绑定) | ✅ 已实测命中(9 条用例,全部来自 PR performance.csv,打印 CSV 参考值);未命中时 [baseline-probe] 诊断并 skip |
 | Compressor bwd | `compressor_bwd/test_compressor_bwd_baseline.py` | ops-transformer `compressor_grad`(实测命中 `_compressor_backward`: d_cmp_kv/softmax_score 参数名,无 out_cu_seqlens,4 张量返回) | ✅ schema 已实测适配(别名表含 dcmpkv/softmaxscore;shape 不符回退展平比较;调用失败打印诊断并 skip);7 条用例 |
 | M3 Sparse GQA | `m3_sparse_gqa/test_m3_sparse_gqa_baseline.py` | ops-transformer **experimental/attention/minimax_sparse_attention_split_kv**(`torch.ops.custom.npu_minimax_sparse_attention_split_kv`, PA paged + TND) | ⚠️ 需编译安装该算子 torch_ops_extension(build_and_install.sh);同场景 CSR 复用 opst golden;未安装时 [baseline-probe] 诊断并 skip(TL 数字照常输出);5+2 条用例 |
-| Lightning Indexer bwd | `lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py` | ops-transformer `sparse_lightning_indexer_kl_loss_grad`(官方 torchapi 适配:KL 融合反向 `dI=y·Σp−p`,配套 metadata 预生成,TND 3D 视图 + mask_mode=0) | 🔶 已按文档完成适配、待实测回执;baseline 用 p=valid 均匀分布反推同一 dI 喂 tilelang → dq/dk/dw 数值级门(3e-2/99.5%,双 scale 尝试),不达门降级诊断不 FAIL,softmax_out 额外核对;4 条用例 |
+| Lightning Indexer bwd | `lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py` | ops-transformer `sparse_lightning_indexer_kl_loss_grad`(官方 torchapi 适配:KL 融合反向 `dI=y·Σp−p`,配套 metadata 预生成,TND 3D 视图 + mask_mode=0) | ✅ 已实测走通(4k/8k 数值门 PASS);baseline 用 p=valid 均匀分布反推同一 dI 喂 tilelang → dq/dk/dw 数值级门(3e-2/99.5%,双 scale 尝试)+ softmax_out 核对;16k-causal 点因 native 主算子设备端崩溃(507015,粘性毒化进程流)暂移出(shape 仍在主测试 perf 表);4 条用例 |
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、H=1、同 seed 同输入、
   `softmax_scale=1/sqrt(D)`、`mask_mode=0` 全量注意力),双侧对齐 tilelang MHA 单头
