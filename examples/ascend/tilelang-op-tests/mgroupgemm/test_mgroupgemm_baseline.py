@@ -35,7 +35,8 @@ try:
     import torch
     import torch_npu
     from tilelang.profiler import do_bench
-    from deepgemm import m_grouped_bf16_gemm_nt_contiguous
+    from deepgemm import (m_grouped_bf16_gemm_nt_contiguous,
+                          m_grouped_fp8_gemm_nt_contiguous)
     from test_mgroupgemm import PERF_CASES, _build_grouped
 except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
