@@ -44,7 +44,7 @@ try:
     from tilelang.profiler import do_bench
     from lib_kernel import STATIC_D, STATIC_H, STATIC_K, lightning_indexer_sparse_bwd
     from lib_reference import ref_lightning_indexer_sparse_fwd
-    from test_lightning_indexer_bwd import PERF_CASES, _make_inputs
+    from test_lightning_indexer_bwd import PERF_CASES, _cores, _make_inputs
 except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 
@@ -155,7 +155,8 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_a
         q, k, w, idx, dI = _make_inputs(cfg, seed=20260808)
         dev = tuple(t.to("npu") for t in (q, k, w, idx, dI))
         scale = 1.0 / math.sqrt(STATIC_D)
-        tl_fn = lambda: lightning_indexer_sparse_bwd(*dev, scale=scale)  # noqa: E731
+        tl_fn = lambda: lightning_indexer_sparse_bwd(  # noqa: E731
+            *dev, scale=scale, num_cores=_cores())
         us = _bench_us(tl_fn)
         print(f"[perf][tilelang] lightning_indexer_bwd_libwd_{cfg['label']}: "
               f"{us:.3f} us (native 不可用, 仅 TL)")
@@ -180,7 +181,8 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_a
     except Exception as exc:
         q = q.to("npu"); k = k.to("npu"); w = w.to("npu"); idx = idx.to("npu")
         tl_fn = lambda: lightning_indexer_sparse_bwd(  # noqa: E731
-            q, k, w, idx, dI_rand.to("npu"), scale=1.0 / math.sqrt(STATIC_D))
+            q, k, w, idx, dI_rand.to("npu"), scale=1.0 / math.sqrt(STATIC_D),
+            num_cores=_cores())
         us = _bench_us(tl_fn)
         print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
               f"(metadata 生成失败: {str(exc)[:200]})")
@@ -199,7 +201,7 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_a
             tnd["k_tnd"].view(B, S_k, STATIC_D),
             tnd["w_tnd"].view(B, S_q, STATIC_H),
             tnd["idx_tnd"].view(B, S_q, STATIC_K),
-            dI_dev, scale=scale)
+            dI_dev, scale=scale, num_cores=_cores())
         tl_out = tl_fn()
         torch.npu.synchronize()
 
