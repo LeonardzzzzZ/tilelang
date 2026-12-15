@@ -217,10 +217,10 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_a
             result = nat_fn()
             torch.npu.synchronize()
         except Exception as exc:
-            us = _bench_us(tl_fn)
-            print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
-                  f"(native 调用失败: {str(exc)[:300]})")
-            pytest.skip(f"native 调用失败: {type(exc).__name__}")
+            # 设备侧错误 (如 507015) 会污染整条流, 此处不再 bench tilelang (二次崩溃),
+            # 直接 skip 本用例; 建议单进程隔离复跑定位 (causal vs random 模式)
+            print(f"[baseline] {tag}: native 执行失败 (同步于调用后暴露): {str(exc)[:220]}")
+            pytest.skip(f"native 设备侧错误 @ {tag}: {type(exc).__name__}")
         outs = [t for t in (result if isinstance(result, (tuple, list)) else [result])
                 if torch.is_tensor(t)]
         if len(outs) < 3:
