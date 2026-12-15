@@ -61,10 +61,13 @@ _ALIASES = {
     "w": "w", "weights": "w", "headweights": "w",
     "indices": "indices", "idx": "indices", "selectindices": "indices",
     "topkindices": "indices", "indexids": "indices",
+    "sparseindices": "indices", "candidateindices": "indices",
     "di": "dI", "dindex": "dI", "dgrad": "dI", "dout": "dI", "grad": "dI",
     "dindexout": "dI", "gradindex": "dI",
     "scale": "scale", "softmaxscale": "scale", "alphascale": "scale",
     "numcores": "num_cores", "aicorenum": "num_cores",
+    "attnsoftmaxl1norm": "attn_softmax_l1_norm", "softmaxl1norm": "attn_softmax_l1_norm",
+    "softmaxlse": "softmax_lse",
 }
 
 
@@ -171,6 +174,47 @@ def _bench_us(fn):
     return (prof.dur_ns / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
 
 
+def _l1norm_variants(op, base, fused, B, S_q):
+    """为 KL 融合反向算子构造 attn_softmax_l1_norm/softmax_lse 候选形态.
+
+    融合算子不接收外部 dI (梯度由 teacher 统计量内部推导) -> 只能工作负载级
+    对标 (numeric_gate=False); 非融合候选直接透传 base values.
+    """
+    req = [_ALIASES.get(a.name.replace("_", "").lower())
+           for a in op.default._schema.arguments
+           if not a.has_default_value()
+           and _ALIASES.get(a.name.replace("_", "").lower())
+           in ("attn_softmax_l1_norm", "softmax_lse")]
+    if not req:
+        yield dict(base), True
+        return
+    device = base["q"].device
+    for shape in ((B, S_q, 1), (B, S_q), (B, S_q, STATIC_K), (1, B, S_q)):
+        vals = dict(base)
+        for key in req:
+            vals[key] = torch.ones(shape, dtype=torch.float32, device=device)
+        yield vals, False
+
+
+def _dump_wrapper(op_simple):
+    """全候选失败时, 打印 wheel 已加载模块中的 Python wrapper 源码 (真校验逻辑)."""
+    import inspect
+
+    for name, m in list(sys.modules.items()):
+        if not name.startswith("cann_ops_transformer"):
+            continue
+        f = getattr(m, op_simple, None)
+        if callable(f):
+            try:
+                src = inspect.getsource(f)
+            except Exception:
+                continue
+            print(f"[baseline-probe] wheel wrapper {name}.{op_simple}:\n{src[:6000]}")
+            return
+    print(f"[baseline-probe] 已加载模块中未找到 {op_simple} 的 Python wrapper "
+          f"(wheel 可能只注册 C++ 算子; 可查 site-packages/cann_ops_transformer 源码)")
+
+
 def _close_frac_gate(a, b, rtol=3e-2, atol=3e-2):
     a, b = a.float().reshape(-1), b.float().reshape(-1)
     close = torch.isclose(a, b, rtol=rtol, atol=atol, equal_nan=True)
@@ -197,62 +241,82 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_b
         pytest.skip("ops-transformer indexer grad 不可用 (见 [baseline-probe] 诊断)")
     native_module, candidates = native_binding
 
-    values = dict(q=dev[0], k=dev[1], w=dev[2], indices=dev[3], dI=dev[4], scale=scale)
-    winner = None          # (qualified, nat_fn)
+    B, S_q = cfg["B"], cfg["Sq"]
+    base_values = dict(q=dev[0], k=dev[1], w=dev[2], indices=dev[3], dI=dev[4], scale=scale)
+    winner = None      # (qualified, nat_fn, outs3, numeric_gate)
     reject_notes = []
-    for qualified, op, _schema in candidates:
+
+    def _try_values(qualified, op, values, numeric_gate):
         bound = _bind(op, values)
         if bound is None:
-            reject_notes.append(f"{qualified}: 绑定失败")
-            continue
-
+            return None, "绑定失败"
         def nat_fn(bound=bound, op=op):
             return op(**bound)
-
         try:
             result = nat_fn()
             torch.npu.synchronize()
         except Exception as exc:
-            reject_notes.append(f"{qualified}: 调用失败 {type(exc).__name__}")
-            continue
+            return None, f"调用失败 {type(exc).__name__}: {str(exc)[:200]}"
         outs = [t for t in (result if isinstance(result, (tuple, list)) else [result])
                 if torch.is_tensor(t)]
-        if len(outs) != 3:
-            reject_notes.append(f"{qualified}: 返回 {len(outs)} 张量 != 3")
-            continue
+        if len(outs) < 3:
+            return None, f"返回 {len(outs)} 张量 < 3"
+        outs3 = outs[:3]
         if any(o.shape != w_.shape or o.dtype != w_.dtype
-               for o, w_ in zip(outs, tl_out)):
-            shapes = "; ".join(f"{n} native{tuple(o.shape)}{o.dtype} vs tl{tuple(w_.shape)}{w_.dtype}"
-                               for n, o, w_ in zip(("dq", "dk", "dw"), outs, tl_out))
-            reject_notes.append(f"{qualified}: 契约不一致 [{shapes}]")
-            continue
-        fracs = [_close_frac_gate(o.cpu(), w_.cpu(), _NATIVE_RTOL, _NATIVE_ATOL)[0]
-                 for o, w_ in zip(outs, tl_out)]
-        if min(fracs) < 0.90:
-            reject_notes.append(f"{qualified}: 语义不符 (fulfill={['%.3f' % f for f in fracs]})")
-            continue
-        print(f"[baseline] {tag}: 选定 {qualified} (fulfill dq={fracs[0]:.4f} "
-              f"dk={fracs[1]:.4f} dw={fracs[2]:.4f})")
-        winner = (qualified, nat_fn, outs)
-        break
+               for o, w_ in zip(outs3, tl_out)):
+            shapes = "; ".join(
+                f"{n} native{tuple(o.shape)}{o.dtype} vs tl{tuple(w_.shape)}{w_.dtype}"
+                for n, o, w_ in zip(("dq", "dk", "dw"), outs3, tl_out))
+            return None, f"契约不一致 [{shapes}]"
+        if numeric_gate:
+            fracs = [_close_frac_gate(o.cpu(), w_.cpu(), _NATIVE_RTOL, _NATIVE_ATOL)[0]
+                     for o, w_ in zip(outs3, tl_out)]
+            if min(fracs) < 0.90:
+                return None, f"语义不符 fulfill={['%.3f' % f for f in fracs]}"
+        elif any(not bool(torch.isfinite(o.float()).all()) for o in outs3):
+            return None, "融合算子输出含非有限值"
+        return (nat_fn, outs3), "ok"
+
+    for qualified, op, _schema in candidates:
+        fused = "kl_loss_grad" in qualified
+        matched = False
+        for values, numeric_gate in _l1norm_variants(op, base_values, fused, B, S_q):
+            got, note = _try_values(qualified, op, values, numeric_gate)
+            if got is None:
+                reject_notes.append(f"{qualified}: {note}")
+                continue
+            nat_fn, outs3 = got
+            print(f"[baseline] {tag}: 选定 {qualified} "
+                  f"({'数值等价' if numeric_gate else '工作负载级 (KL 融合, dI 由 l1_norm 内部推导)'})")
+            winner = (qualified, nat_fn, outs3, numeric_gate)
+            matched = True
+            break
+        if matched:
+            break
 
     if winner is None:
         us = _bench_us(tl_fn)
         print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
-              f"(全部候选不匹配: {' | '.join(reject_notes)})")
-        pytest.skip(f"无 native 候选匹配 (module={native_module}): {' | '.join(reject_notes)}")
+              f"(全部候选不匹配, 去重原因: {' | '.join(dict.fromkeys(reject_notes))})")
+        _dump_wrapper("sparse_lightning_indexer_kl_loss_grad")
+        pytest.skip(f"无 native 候选匹配 (module={native_module}), 请回传上方 wrapper/schema")
 
-    qualified, nat_fn, outs = winner
-    problems = []
-    for name, got, want in zip(("dq", "dk", "dw"), outs, tl_out):
-        frac, max_abs = _close_frac_gate(got.cpu(), want.cpu(), _NATIVE_RTOL, _NATIVE_ATOL)
-        ok = frac >= 0.995
-        print(f"[baseline] {tag} {name} native vs tilelang: fulfill={frac * 100:.4f}% "
-              f"max_abs={max_abs:.4g} {'PASS' if ok else 'FAIL'}")
-        if not ok:
-            problems.append(f"{name}: fulfill={frac:.4%} max_abs={max_abs:.4g}")
-    if problems:
-        pytest.fail(f"native {qualified} 与 tilelang 一致性门失败:\n" + "\n".join(problems))
+    qualified, nat_fn, outs, numeric_gate = winner
+    if numeric_gate:
+        problems = []
+        for name, got, want in zip(("dq", "dk", "dw"), outs, tl_out):
+            frac, max_abs = _close_frac_gate(got.cpu(), want.cpu(), _NATIVE_RTOL, _NATIVE_ATOL)
+            ok = frac >= 0.995
+            print(f"[baseline] {tag} {name} native vs tilelang: fulfill={frac * 100:.4f}% "
+                  f"max_abs={max_abs:.4g} {'PASS' if ok else 'FAIL'}")
+            if not ok:
+                problems.append(f"{name}: fulfill={frac:.4%} max_abs={max_abs:.4g}")
+        if problems:
+            pytest.fail(f"native {qualified} 与 tilelang 一致性门失败:\n" + "\n".join(problems))
+    else:
+        print(f"[baseline] {tag}: {qualified} 为 KL 融合反向 (输入含 attn_softmax_l1_norm, "
+              f"不接收外部 dI), 与 tilelang PR#38 无逐元素数值等价性 — "
+              f"按同形状 q/k/w/indices 工作负载级对标, 输出已验证有限")
 
     rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
     tl_times, ops_times = [], []
