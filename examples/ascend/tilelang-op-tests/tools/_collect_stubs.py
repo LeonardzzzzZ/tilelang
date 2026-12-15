@@ -124,6 +124,15 @@ def install():
             Parameter=_StubModule,
         )
     _ensure_parent_attr("torch", "nn")
+    # torch.nn.functional: lightning_indexer_bwd/reference.py 顶层 import
+    functional, fn_stubbed = _ensure_module("torch.nn.functional")
+    if fn_stubbed:
+        _set_default(
+            functional,
+            relu=lambda *a, **k: None,
+            softmax=lambda *a, **k: None,
+        )
+    _ensure_parent_attr("torch.nn", "functional")
 
     # ---- triton / triton-ascend ----
     triton, stubbed = _ensure_module("triton")

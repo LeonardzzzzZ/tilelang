@@ -88,6 +88,12 @@ tilelang-op-tests/
 │   ├── m3_opst_golden.py   # ops-transformer golden 场景/CSR 生成 (逐字复制自 cann/ops-transformer)
 │   ├── test_m3_sparse_gqa.py          # 集成 pytest: dtype×layout×调度×边界 精度 + 16 perf 点
 │   └── test_m3_sparse_gqa_baseline.py # 性能对标 AscendC minimax_sparse_attention_split_kv
+├── lightning_indexer_bwd/  # Lightning Indexer Sparse Backward (dQ/dK/dW) 算子 (PR #38)
+│   ├── lib_kernel.py       # 稀疏 bwd kernel + zero/cast 辅助 kernel + 公开入口 (逐字, 原 kernel.py)
+│   ├── lib_reference.py    # autograd 金标 + 解析式参考 + Top-K 索引生成器 + cos/rel-L2 判据 (逐字)
+│   ├── lib_api.py          # 包入口 (逐字, 原 __init__.py, 相对导入平铺)
+│   ├── test_lightning_indexer_bwd.py          # 集成 pytest: 精度/边界/累加/动态复用 + 8 perf 点
+│   └── test_lightning_indexer_bwd_baseline.py # 性能对标 ops-transformer indexer grad (探测式)
 ├── mixed_triton_tilelang/  # triton-ascend 与 tilelang 混合部署验证
 │   ├── test_mixed_deployment.py   # pytest 入口 (同进程 + 跨进程场景)
 │   ├── triton_matmul.py           # triton 侧 matmul (官方教程 03 复制) + 校验入口
@@ -264,6 +270,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | Compressor fwd | —(仅全局) | —(仅全局) | `COMPRESSOR_FWD_NATIVE=0` | `COMPRESSOR_FWD_NATIVE_MODULE`/`COMPRESSOR_FWD_NATIVE_OP`(wheel 模块/op 名)、`COMPRESSOR_FWD_BENCH_BACKEND`、`COMPRESSOR_LARGE=1`(大 T 精度) |
 | Compressor bwd | —(仅全局) | —(仅全局) | `COMPRESSOR_BWD_NATIVE=0` | `COMPRESSOR_BWD_NATIVE_MODULE`/`COMPRESSOR_BWD_NATIVE_OP`、`COMPRESSOR_BWD_BENCH_BACKEND`、`COMPRESSOR_BWD_LARGE=1`(大 T 用例) |
 | M3 Sparse GQA(对标) | —(仅全局) | —(仅全局) | `M3GQA_OPS_BASELINE=0` | `M3GQA_OPS_INNER_PRECISE`(native 精度档,默认4)、`M3GQA_BENCH_BACKEND`、`M3GQA_LARGE=1`(4k/8k 大场景) |
+| Lightning Indexer bwd | —(仅全局) | —(仅全局) | `LIWD_OPS_BASELINE=0` | `LIWD_OPS_MODULE`/`LIWD_OPS_OP`、`LIBWD_BENCH_BACKEND`、`LIBWD_LARGE=1`(64k/1M 上界)、`LIBWD_COMPILE_AUDIT=1`(离线 CCE 审计) |
 
 其他:`MIXED_WORKER_TIMEOUT`(混合部署 worker 超时秒数,默认 900)。
 
@@ -563,7 +570,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | 规格泛化 | `r2-d64`、`r3-d4096`、`r33-d512_nogamma`、`r1000-d8192`、`r16384-d8192`(分块参考) |
 | 性能(rows×dim) | `r2/r64/r1024/r16384/r131072/r1048576-d1792`、`r1048576-d64`(上下界角)、`r1048576-d8192`(全上界角)、`r65536-d4096`、`r242144-d1792`(非常规大数) |
 
-### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA / FlashMLA / RMSNorm / Lightning Indexer / Compressor / M3 Sparse GQA)
+### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA / FlashMLA / RMSNorm / Lightning Indexer / Compressor / M3 Sparse GQA / Lightning Indexer bwd)
 
 | 算子 | 基准脚本 | 对标算子 | 状态 |
 |---|---|---|---|
@@ -581,6 +588,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | Compressor fwd | `compressor_fwd/test_compressor_fwd_baseline.py` | ops-transformer `compressor`(实测 CANN 9.3.0.B080 命中 `_compressor_forward`,schema 关键字绑定) | ✅ 已实测命中(9 条用例,全部来自 PR performance.csv,打印 CSV 参考值);未命中时 [baseline-probe] 诊断并 skip |
 | Compressor bwd | `compressor_bwd/test_compressor_bwd_baseline.py` | ops-transformer `compressor_grad`(实测命中 `_compressor_backward`: d_cmp_kv/softmax_score 参数名,无 out_cu_seqlens,4 张量返回) | ✅ schema 已实测适配(别名表含 dcmpkv/softmaxscore;shape 不符回退展平比较;调用失败打印诊断并 skip);7 条用例 |
 | M3 Sparse GQA | `m3_sparse_gqa/test_m3_sparse_gqa_baseline.py` | ops-transformer **experimental/attention/minimax_sparse_attention_split_kv**(`torch.ops.custom.npu_minimax_sparse_attention_split_kv`, PA paged + TND) | ⚠️ 需编译安装该算子 torch_ops_extension(build_and_install.sh);同场景 CSR 复用 opst golden;未安装时 [baseline-probe] 诊断并 skip(TL 数字照常输出);5+2 条用例 |
+| Lightning Indexer bwd | `lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py` | ops-transformer indexer grad(接口未知, 探测式: 命名空间扫描 *indexer*/*lightning* + schema 打印 + 别名绑定) | 🔶 未适配时输出 [baseline-probe] 诊断并 skip(TL 数字照常输出);若只有 C 符号无 torch 注册, 按文件头 nm 提示回传符号表做 ctypes 直绑;4 条用例 |
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、H=1、同 seed 同输入、
   `softmax_scale=1/sqrt(D)`、`mask_mode=0` 全量注意力),双侧对齐 tilelang MHA 单头
@@ -760,6 +768,29 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
   (select_idx_decode 即 tilelang idx 格式,block_table/k2q CSR/seq/prefix 一份数据
   两侧消费),native O vs tilelang O 用 isclose(3e-2) 满足率 ≥99.5% 门;
   `M3GQA_OPS_INNER_PRECISE` 切 native 精度档,`M3GQA_LARGE=1` 开 4k/8k 大场景。
+
+## Lightning Indexer bwd 算子说明(lightning_indexer_bwd)
+
+- kernel/参考/入口逐字复制自 [tilelang-asc PR #38](https://github.com/yangsichan/tilelang-asc/pull/38)
+  `examples/ascend/lightning_indexer/`(bwd 套件, 与 fwd 的 PR#33 同目录不同文件),
+  仅相对导入平铺 + `lib_` 前缀防冲突。
+- 契约:H=32, D=128, K=512 静态;q/k/dq/dk BF16,w/dw/dI/dk_workspace FP32,
+  indices INT32(行内唯一有效 ∈[0,S_k), 无效 <0/>=S_k 掩蔽);B∈[1,128]、
+  S_q∈[1,64k]、S_k∈[1,1M]、scale 任意有限 FP32 运行期动态;num_cores∈{28,32,36}
+  按 SKU 一次编译零重编译;BK 固定 128(NUM_K_TILES=4)。
+- 精度判据(上游 SPEC_THRESHOLDS, vs FP32 参考):dq/dk cos≥0.9995 且
+  rel_L2≤1e-2,dw cos≥0.9998/rel_L2≤5e-3;NaN/Inf 即失败;输出 NaN 哨兵预填
+  (漏写可检出);无效槽 dI=NaN 必须隔离;全负 ReLU 严格全零;输入只读逐位校验。
+- 用例:11 表驱动精度(4 种 Top-K 分布 × B/S_q/S_k/scale 组合, 含 B=128、S_k=1
+  上下界) + 4 专项(defensive 欠满网格/NaN 隔离/OOB 哨兵、sink 热点+全负全零、
+  accumulate_dk 跨层累加+原地缓冲更新、单编译动态复用+aux 路径一致) +
+  CPU gradcheck/双参考等价 + 索引生成器不变量;8 perf 点(run.py 基准 shape
+  B1-Q32k-K16k 在内, 64k/1M 上界 `LIBWD_LARGE=1`);离线 CCE 审计
+  (`LIBWD_COMPILE_AUDIT=1`, 需 bisheng)。
+- 对标:ops-transformer indexer grad 接口未知, 探测式(命名空间扫描 indexer/
+  lightning 成员 + schema 全量打印 + 别名关键字绑定), 未命中时输出诊断并 skip;
+  若环境只有 C 符号(如 aclnnQuantLightningIndexerV2 之于 fwd), 按脚本头 nm 提示
+  回传符号表后可改走 native_acl 式 ctypes 直绑。
 
 ## 混合部署验证说明(mixed_triton_tilelang)
 

@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-12-14 21:41:50
-# 用例总数: 556
+# 生成时间: 2026-12-15 09:51:25
+# 用例总数: 588
 #   compressor_bwd/test_compressor_bwd.py: 40
 #   compressor_bwd/test_compressor_bwd_baseline.py: 8
 #   compressor_fwd/test_compressor_fwd.py: 34
@@ -17,6 +17,8 @@
 #   kda/test_kda_baseline.py: 11
 #   lightning_indexer/test_lightning_indexer.py: 44
 #   lightning_indexer/test_lightning_indexer_baseline.py: 8
+#   lightning_indexer_bwd/test_lightning_indexer_bwd.py: 27
+#   lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py: 5
 #   m3_sparse_gqa/test_m3_sparse_gqa.py: 39
 #   m3_sparse_gqa/test_m3_sparse_gqa_baseline.py: 7
 #   mha/test_mha.py: 30
@@ -328,6 +330,38 @@ lightning_indexer/test_lightning_indexer_baseline.py::test_indexer_perf_vs_aclnn
 lightning_indexer/test_lightning_indexer_baseline.py::test_indexer_perf_vs_aclnn[idx_dc_b1-k32768-r1-q1]
 lightning_indexer/test_lightning_indexer_baseline.py::test_indexer_perf_vs_aclnn[idx_dc_b32-k32768-r1-q1]
 lightning_indexer/test_lightning_indexer_baseline.py::test_indexer_perf_vs_aclnn[idx_dc_b64-k32768-r1-q1]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_case_configs_satisfy_kernel_constraints
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_cpu_reference_gradcheck_and_agreement
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_index_generators_invariants
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_ascend_compile_and_codegen_audit
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b2-q64-k1024-random_sorted-random-sorted-b2]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b1-q1024-k1024-causal_random_sorted-causal-ramp-1k]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b1-q64-k128-random_sorted-sk-lt-k]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b1-q512-k2048-topk_realistic-topk-realistic]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b1-q64-k1024-random-random-unsorted]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b3-q129-k577-causal_random_sorted-odd-nonpow2]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b128-q8-k256-random_sorted-b128-bound]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b1-q16-k1-random_sorted-sk1-bound]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b1-q32-k512-random_sorted-scale-1e-4]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b1-q32-k512-random_sorted-scale-1e4]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_correctness[libw_b1-q8192-k8192-causal_random_sorted-large-causal-8k]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_defensive_contracts
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_sink_contention_and_all_negative
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_accumulate_dk_and_buffer_mutation
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_dynamic_single_compile_and_aux_parity
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_perf[libw_b1-q4096-k4096-random_sorted-b1-q4k-k4k]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_perf[libw_b1-q8192-k8192-random_sorted-b1-q8k-k8k]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_perf[libw_b1-q16384-k16384-causal_random_sorted-b1-q16k-k16k-causal]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_perf[libw_b1-q32768-k16384-random_sorted-b1-q32k-k16k]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_perf[libw_b4-q8192-k8192-topk_realistic-b4-q8k-k8k-realistic]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_perf[libw_b1-q65536-k65536-random_sorted-b1-q64k-k64k]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_perf[libw_b1-q1024-k1048576-random_sorted-b1-q1k-k1M]
+lightning_indexer_bwd/test_lightning_indexer_bwd.py::test_lightning_indexer_bwd_perf[libw_b128-q1024-k8192-random_sorted-b128-q1k-k8k]
+lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py::test_lightning_indexer_bwd_perf_vs_ops_transformer[libwd_b1-q4k-k4k]
+lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py::test_lightning_indexer_bwd_perf_vs_ops_transformer[libwd_b1-q8k-k8k]
+lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py::test_lightning_indexer_bwd_perf_vs_ops_transformer[libwd_b1-q16k-k16k-causal]
+lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py::test_lightning_indexer_bwd_perf_vs_ops_transformer[libwd_b1-q32k-k16k]
+lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py::test_lightning_indexer_bwd_perf_vs_ops_transformer[libwd_b4-q8k-k8k-realistic]
 m3_sparse_gqa/test_m3_sparse_gqa.py::test_case_configs_satisfy_kernel_constraints
 m3_sparse_gqa/test_m3_sparse_gqa.py::test_perf_table_covers_upstream_all_cases
 m3_sparse_gqa/test_m3_sparse_gqa.py::test_m3_sparse_gqa_correctness[m3gqa_bf16-NHD]
