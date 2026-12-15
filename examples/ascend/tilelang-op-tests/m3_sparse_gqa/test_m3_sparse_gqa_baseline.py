@@ -118,7 +118,9 @@ def _bench_us(fn):
 def _tilelang_inputs(data):
     """make_case 数据 -> tilelang (q, cache, idx, table, cu, seq, prefix) (CPU)."""
     q = data["query"]
-    cache = torch.stack([data["key"], data["value"]], dim=-1).transpose(1, 2)
+    # 末维拼接 K||V -> [nb, PAGE, KVH, 2D], 再转置成 testing.make_inputs 的
+    # [nb, KVH, PAGE, 2D] 逻辑视图 (注意: 必须 cat 而非 stack, stack 会多出 5D)
+    cache = torch.cat([data["key"], data["value"]], dim=-1).transpose(1, 2)
     idx = data["select_idx_decode"]
     table = data["block_table"]
     cu = torch.tensor([0, *data["q_seqlens"]], dtype=torch.int32).cumsum(0, dtype=torch.int32)
