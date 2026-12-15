@@ -22,8 +22,10 @@ cmp_ratio / coff / cu_seqlens / out_cu_seqlens / seqused / start_pos.
         SymInt? coff=1, bool enable_ape=True) -> (Tensor, Tensor, Tensor, Tensor)
     即 d_cmp 实参名 d_cmp_kv、softmax 实参名 softmax_score; 无 out_cu_seqlens
     (native 按 cu_seqlens/seqused 自行推导窗口数); dCmpKv 必须与 x 同 dtype
-    (BF16/FP16, 不支持 FP32, tilelang 的 FP32 d_cmp 属扩展能力); TH 2D 布局
-    必须显式给 cu_seqlens (dense 传 [0,T], 否则 EZ0037); 4 路返回按
+    (BF16/FP16, 不支持 FP32, tilelang 的 FP32 d_cmp 属扩展能力); 窗口维按 forward
+    输出容量分配: dCmpKv/softmax/kv dim0 = min(T, T//cmp_ratio+B) (active+padding,
+    EZ0009), tilelang 侧只喂前 M=Σ⌊Lᵢ/r⌋ 行 active; TH 2D 布局必须显式给
+    cu_seqlens (dense 传 [0,T], 否则 EZ0037); 4 路返回按
     PR39 README 输出顺序 (d_x, d_wkv, d_wgate, d_ape) 位置绑定, shape 不符时
     回退展平比较, 仍不符则打印契约差异并 skip.
 
@@ -225,13 +227,22 @@ def test_compressor_bwd_perf_vs_ops_transformer(cfg, npu_device, native_op):
     x = torch.randn(shape, dtype=torch.bfloat16, device=npu_device)
     wkv = (torch.randn(c * D, H, device=npu_device) * H**-0.5).to(torch.bfloat16)
     wgate = (torch.randn(c * D, H, device=npu_device) * H**-0.5).to(torch.bfloat16)
+    # 实测 (EZ0009): native 的窗口维按 forward 输出容量分配, dCmpKv dim0 必须等于
+    # min(T, T//r + B) (active 窗口行 + 尾部 padding 行); tilelang 只吃前 M 行 active.
+    # 窗口类张量 (d_cmp/softmax/kv) 统一按 capacity 构造, native 传全量、tilelang 切片.
+    cap = min(T, T // r + N)
+    assert cap >= M, f"capacity {cap} < active windows {M}"
     # 实测: aclnnCompressorGrad 仅支持 dCmpKv 与 x 同 dtype (BF16/FP16),
     # FP32 d_cmp 是 tilelang kernel 的扩展能力, native 侧 EZ1009 拒绝 -> 对标统一 BF16
-    d_cmp = torch.randn(M, D, dtype=torch.bfloat16, device=npu_device)
-    sm = torch.randn(M, window, D, device=npu_device).softmax(dim=1)
-    kv = torch.randn(M, window, D, device=npu_device)
+    d_cmp = torch.zeros(cap, D, dtype=torch.bfloat16, device=npu_device)
+    d_cmp[:M] = torch.randn(M, D, dtype=torch.bfloat16, device=npu_device)
+    sm = torch.zeros(cap, window, D, device=npu_device)
+    sm[:M] = torch.randn(M, window, D, device=npu_device).softmax(dim=1)
+    kv = torch.zeros(cap, window, D, device=npu_device)
+    kv[:M] = torch.randn(M, window, D, device=npu_device)
 
-    tl_fn = lambda: compressor_bwd(x, wkv, wgate, d_cmp, sm, kv, cmp_ratio=r, coff=c,
+    tl_fn = lambda: compressor_bwd(x, wkv, wgate, d_cmp[:M], sm[:M], kv[:M],  # noqa: E731
+                                   cmp_ratio=r, coff=c,
                                    **_meta_device(lengths, seg, r, c, npu_device))
     tl_out = tl_fn()
     torch.npu.synchronize()
