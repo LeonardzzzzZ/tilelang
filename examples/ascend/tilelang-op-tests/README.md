@@ -787,10 +787,13 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
   CPU gradcheck/双参考等价 + 索引生成器不变量;8 perf 点(run.py 基准 shape
   B1-Q32k-K16k 在内, 64k/1M 上界 `LIBWD_LARGE=1`);离线 CCE 审计
   (`LIBWD_COMPILE_AUDIT=1`, 需 bisheng)。
-- 对标:ops-transformer indexer grad 接口未知, 探测式(命名空间扫描 indexer/
-  lightning 成员 + schema 全量打印 + 别名关键字绑定), 未命中时输出诊断并 skip;
-  若环境只有 C 符号(如 aclnnQuantLightningIndexerV2 之于 fwd), 按脚本头 nm 提示
-  回传符号表后可改走 native_acl 式 ctypes 直绑。
+- 对标:`sparse_lightning_indexer_kl_loss_grad`(官方 torchapi 文档适配)——KL 融合
+  反向,不接收外部 dI(`dI=y·Σp−p` 由 `attn_softmax_l1_norm` 推导),必配
+  `*_metadata` 预生成分核表;baseline 以 p=valid 均匀分布反推同一 dI 喂 tilelang,
+  实现 dq/dk/dw 数值级对齐(3e-2/99.5%,双 scale 尝试)+ softmax_out 核对,
+  metadata 不计入计时。实测 4k/8k 全通过;**16k-causal 场景 native 主算子设备端
+  崩溃(507015)且粘性毒化进程流,该点已移出对标表**(shape 仍在主测试 perf,
+  tilelang 数字正常;建议 `pytest -n 5` 进程隔离跑对标)。
 
 ## 混合部署验证说明(mixed_triton_tilelang)
 
