@@ -48,17 +48,19 @@ _SCAN_WORDS = ("grouped", "matmul", "mc2")
 # 入口探测
 # ---------------------------------------------------------------------------
 
-def _log_schema(fn, label):
+def _schema_names(fn):
+    """torch.ops packet 的真实参数名 (schema 是 ground truth, inspect.signature 不可靠)."""
     try:
-        packet = fn
-        if hasattr(packet, "default") and hasattr(packet.default, "_schema"):
-            print(f"[baseline-probe] {label} schema: {packet.default._schema}")
+        return [a.name for a in fn.default._schema.arguments]
     except Exception:
-        pass
+        try:
+            return [a.name for a in fn._schema.arguments]
+        except Exception:
+            return None
 
 
 def _probe():
-    """返回 (source_name, callable) 或 None."""
+    """返回 (source_name, callable, schema_arg_names|None) 或 None."""
     if os.environ.get("MGEMM_OPS_BASELINE", "1") == "0":
         return None
     forced = os.environ.get("MGEMM_OPS_OP")
@@ -69,80 +71,62 @@ def _probe():
             if obj is None:
                 print(f"[baseline-probe] 指定入口 {forced} 不存在")
                 return None
-        return forced, obj
-    candidates = [
-        ("torch_npu.npu_grouped_matmul", getattr(torch_npu, "npu_grouped_matmul", None)),
-    ]
-    ns = getattr(torch.ops, "npu", None)
-    if ns is not None:
-        candidates.append(("torch.ops.npu.npu_grouped_matmul",
-                           getattr(ns, "npu_grouped_matmul", None)))
-    for name in ("grouped_matmul", "grouped_matmul_v5", "npu_grouped_matmul"):
+        return forced, obj, _schema_names(obj)
+    npu_ns = getattr(torch.ops, "npu", None)
+    packet = getattr(npu_ns, "npu_grouped_matmul", None) if npu_ns else None
+    if packet is not None:
+        names = _schema_names(packet)
+        print(f"[baseline-probe] 命中入口: torch.ops.npu.npu_grouped_matmul\n"
+              f"  schema args: {names}")
+        return "torch.ops.npu.npu_grouped_matmul", packet, names
+    fn = getattr(torch_npu, "npu_grouped_matmul", None)
+    if fn is not None:
+        names = _schema_names(fn)
+        print(f"[baseline-probe] 命中入口: torch_npu.npu_grouped_matmul (schema args: {names})")
+        return "torch_npu.npu_grouped_matmul", fn, names
+    for name in ("grouped_matmul", "grouped_matmul_v5"):
         tns = getattr(torch.ops, "cann_ops_transformer", None)
-        if tns is not None:
-            obj = getattr(tns, name, None)
-            if obj is not None:
-                _log_schema(obj, f"torch.ops.cann_ops_transformer.{name}")
-            candidates.append((f"torch.ops.cann_ops_transformer.{name}", obj))
-    for name, obj in candidates:
+        obj = getattr(tns, name, None) if tns else None
         if obj is not None:
-            print(f"[baseline-probe] 命中入口: {name}")
-            return name, obj
+            names = _schema_names(obj)
+            print(f"[baseline-probe] 命中入口: torch.ops.cann_ops_transformer.{name}\n"
+                  f"  schema: {obj.default._schema}")
+            return f"torch.ops.cann_ops_transformer.{name}", obj, names
     tns = getattr(torch.ops, "cann_ops_transformer", None)
     members = [n for n in dir(tns) if any(w in n.lower() for w in _SCAN_WORDS)] if tns else []
-    print(f"[baseline-probe] 未命中已知入口; cann_ops_transformer grouped/matmul/mc2 成员 = {members}")
+    print(f"[baseline-probe] 未命中已知入口; grouped/matmul/mc2 成员 = {members}")
     return None
 
 
 # ---------------------------------------------------------------------------
-# native 调用适配 (签名随版本差异大: introspect + 多形态尝试)
+# native 调用适配 (torch.ops schema 为 ground truth; 无 schema 时盲试常见签名族)
 # ---------------------------------------------------------------------------
 
-def _supported_kwargs(fn):
-    import inspect
-
-    try:
-        sig = inspect.signature(fn)
-        names = set(sig.parameters)
-        if any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
-            return None
-        return names
-    except (ValueError, TypeError):
-        return None
-
-
-def _make_call(fn, x2d, w3d, gl, group_list_type):
-    """返回 (call, 描述): 依参数名适配常见 npu_grouped_matmul 签名族."""
-    allowed = _supported_kwargs(fn)
-
-    def kw_supported(kw):
-        return allowed is None or all(k in allowed for k in kw)
-
-    gl_part = ({"group_list": gl, "group_list_type": group_list_type}
-               if group_list_type is not None else {"group_list": gl})
-    attempts = [
-        ("kw-full(bias/out_dtype/glt)",
-         dict(x=[x2d], weight=[w3d], bias_list=None, group_type=0,
-              out_dtype=torch.bfloat16, **gl_part)),
-        ("kw-min(group_list/gt)",
-         dict(x=[x2d], weight=[w3d], group_type=0, **gl_part)),
+def _make_calls(fn, x2d, w3d, gl, glt, names):
+    """返回 [(call, desc), ...] 候选队列: schema 精确绑定优先, 其次常见签名族."""
+    out = []
+    table = {"x": [x2d], "weight": [w3d], "bias": None, "group_list": gl,
+             "group_type": 0, "group_list_type": glt, "out_dtype": torch.bfloat16}
+    if names:
+        spec = {k: v for k, v in table.items() if k in names}
+        if "x" in spec and "weight" in spec:
+            out.append((lambda fn=fn, spec=spec: fn(**spec),
+                        "schema:" + ",".join(sorted(spec))))
+        return out
+    blind = [
+        ("kw(bias/glt/out_dtype)", dict(x=[x2d], weight=[w3d], bias=None, group_type=0,
+                                        group_list_type=glt, group_list=gl,
+                                        out_dtype=torch.bfloat16)),
+        ("kw(bias_list/out_dtype)", dict(x=[x2d], weight=[w3d], bias_list=None,
+                                         group_type=0, group_list_type=glt, group_list=gl,
+                                         out_dtype=torch.bfloat16)),
+        ("kw(min)", dict(x=[x2d], weight=[w3d], group_list=gl, group_type=0)),
     ]
-    for desc, spec in attempts:
-        if kw_supported(spec):
-            def call(fn=fn, spec=spec):
-                return fn(**spec)
-            return call, desc
-
-    # 位置参回退: (x, weight, bias_list, group_list, group_type[, glt][, out_dtype])
-    for args in (
-        ([x2d], [w3d], None, gl, 0),
-        ([x2d], [w3d], None, gl, 0, torch.bfloat16),
-        ([x2d], [w3d], None, gl, 0, group_list_type or 0, torch.bfloat16),
-    ):
-        def call(fn=fn, args=args):
-            return fn(*args)
-        return call, f"pos(len={len(args)})"
-    return None, None
+    for desc, spec in blind:
+        out.append((lambda fn=fn, spec=spec: fn(**spec), desc))
+    args = ([x2d], [w3d], None, gl, 0)
+    out.append((lambda fn=fn, args=args: fn(*args), "pos5"))
+    return out
     for desc, spec, kind in attempts:
         try:
             if kind == "kw":
@@ -220,7 +204,7 @@ def test_mgroupgemm_perf_vs_grouped_matmul(cfg, npu_device, native_entry):
         us = _bench_us(tl_fn)
         print(f"[perf][tilelang] mgroupgemm_{tag}: {us:.3f} us (native 入口未命中, 仅 TL)")
         pytest.skip("npu_grouped_matmul / grouped_matmul 入口不可用 (见 [baseline-probe])")
-    source, fn = native_entry
+    source, fn, schema_args = native_entry
 
     # native 输入: 密集打包 (从同一 tilelang A 按有效行拼接)
     a_cpu = built["a"]
@@ -234,28 +218,29 @@ def test_mgroupgemm_perf_vs_grouped_matmul(cfg, npu_device, native_entry):
                              dtype=torch.int64, device=npu_device)
     gl_counts = torch.tensor(mgs, dtype=torch.int64, device=npu_device)
     w3d_t = b3.transpose(1, 2).contiguous()
+
     for vdesc, wv, glv, glt in (
         ("w(g,N,K) cumsum/glt0", b3, gl_cumsum, 0),
         ("w(g,N,K) counts/glt1", b3, gl_counts, 1),
         ("w(g,K,N) cumsum/glt0", w3d_t, gl_cumsum, 0),
         ("w(g,K,N) counts/glt1", w3d_t, gl_counts, 1),
     ):
-        cand, kdesc = _make_call(fn, x_dense, wv, glv, glt)
-        if cand is None:
-            continue
-        try:
-            out = cand()
-            torch.npu.synchronize()
-        except Exception as exc:
-            errors.append(f"{vdesc}[{kdesc}]: {str(exc)[:150]}")
-            continue
-        got = _first_tensor(out)
-        if got is None or got.numel() != m_total * N:
-            errors.append(f"{vdesc}[{kdesc}]: 输出 "
-                          f"{None if got is None else tuple(got.shape)} != ({m_total},{N})")
-            continue
-        call, y, desc = cand, got.reshape(m_total, N), f"{vdesc} [{kdesc}]"
-        break
+        for cand, kdesc in _make_calls(fn, x_dense, wv, glv, glt, schema_args):
+            try:
+                out = cand()
+                torch.npu.synchronize()
+            except Exception as exc:
+                errors.append(f"{vdesc}[{kdesc}]: {str(exc)[:150]}")
+                continue
+            got = _first_tensor(out)
+            if got is None or got.numel() != m_total * N:
+                errors.append(f"{vdesc}[{kdesc}]: 输出 "
+                              f"{None if got is None else tuple(got.shape)} != ({m_total},{N})")
+                continue
+            call, y, desc = cand, got.reshape(m_total, N), f"{vdesc} [{kdesc}]"
+            break
+        if call is not None:
+            break
 
     if call is None or y is None:
         us = _bench_us(tl_fn)
