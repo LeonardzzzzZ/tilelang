@@ -588,7 +588,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | Compressor fwd | `compressor_fwd/test_compressor_fwd_baseline.py` | ops-transformer `compressor`(实测 CANN 9.3.0.B080 命中 `_compressor_forward`,schema 关键字绑定) | ✅ 已实测命中(9 条用例,全部来自 PR performance.csv,打印 CSV 参考值);未命中时 [baseline-probe] 诊断并 skip |
 | Compressor bwd | `compressor_bwd/test_compressor_bwd_baseline.py` | ops-transformer `compressor_grad`(实测命中 `_compressor_backward`: d_cmp_kv/softmax_score 参数名,无 out_cu_seqlens,4 张量返回) | ✅ schema 已实测适配(别名表含 dcmpkv/softmaxscore;shape 不符回退展平比较;调用失败打印诊断并 skip);7 条用例 |
 | M3 Sparse GQA | `m3_sparse_gqa/test_m3_sparse_gqa_baseline.py` | ops-transformer **experimental/attention/minimax_sparse_attention_split_kv**(`torch.ops.custom.npu_minimax_sparse_attention_split_kv`, PA paged + TND) | ⚠️ 需编译安装该算子 torch_ops_extension(build_and_install.sh);同场景 CSR 复用 opst golden;未安装时 [baseline-probe] 诊断并 skip(TL 数字照常输出);5+2 条用例 |
-| Lightning Indexer bwd | `lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py` | ops-transformer indexer grad(接口未知, 探测式: 命名空间扫描 *indexer*/*lightning* + schema 打印 + 别名绑定) | 🔶 未适配时输出 [baseline-probe] 诊断并 skip(TL 数字照常输出);若只有 C 符号无 torch 注册, 按文件头 nm 提示回传符号表做 ctypes 直绑;4 条用例 |
+| Lightning Indexer bwd | `lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py` | ops-transformer `sparse_lightning_indexer_kl_loss_grad`(官方 torchapi 适配:KL 融合反向 `dI=y·Σp−p`,配套 metadata 预生成,TND 3D 视图 + mask_mode=0) | 🔶 已按文档完成适配、待实测回执;baseline 用 p=valid 均匀分布反推同一 dI 喂 tilelang → dq/dk/dw 数值级门(3e-2/99.5%,双 scale 尝试),不达门降级诊断不 FAIL,softmax_out 额外核对;4 条用例 |
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、H=1、同 seed 同输入、
   `softmax_scale=1/sqrt(D)`、`mask_mode=0` 全量注意力),双侧对齐 tilelang MHA 单头
