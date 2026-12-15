@@ -1,3 +1,7 @@
+# 上游: PR#33 examples/ascend/lightning_indexer(/fwd)/decode.py 逐字, 相对导入平铺。
+# 2026-12-15 同步上游修复: shard Top-K radix 直方图会读到 shard_len 之后按 256 对齐的
+# 边界, 旧版未初始化该行尾 UB -> 非 256 倍数 shard_len (如 sk=4608/5120/7168/9728/25600
+# 的 576/640/896/1216/3200) 产生越界索引与缺槽 (508!=512); 现按上游补零行尾。
 """Single-kernel L2-optimized FP8 Lightning Indexer decode kernel."""
 
 import tilelang.ascend.language as T
@@ -198,6 +202,9 @@ def decode_fused_kernel(
                         row_buf[0, 0:shard_len],
                         l2_cache_ctrl=p_l2,
                     )
+                    # The radix histogram reads through the next 256-key boundary.
+                    for tail in T.serial(T.ceildiv(shard_len, 256) * 256 - shard_len):
+                        row_buf[0, shard_len + tail] = T.uint16(0)
                     compact_topk_shard_simd(
                         row_buf,
                         row_bytes,

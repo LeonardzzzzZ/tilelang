@@ -712,9 +712,12 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 - 精度判据:membership-based Top-K 验证(不依赖输出顺序,PR README 明确
   "不保证 score/index 顺序"):vis≤width 精确集合匹配;vis>width 用 BF16 截断
   + FP8 Cube 舍入容差(BF16 级 ~0.8%)区间重叠判定。
-- 已知 kernel 问题:decode 模式 sk/128 > AIC 核数且非 2 的幂时返回越界索引
-  (sk=4608/5120/7168/9728/25600 复现,2 的幂 sk 全部正常)——测试如实报
-  issue,已向 PR 作者反馈。
+- 已修复的 kernel 问题(2026-12-15 同步上游):decode `use_par2` 分片 Top-K 的 radix
+  直方图会读到 `shard_len(=keys/8)` 之后按 256 对齐的边界,旧版行尾 UB 未初始化——
+  shard_len 非 256 倍数的 sk(4608→576/5120→640/7168→896/9728→1216/25600→3200)
+  返回越界索引且缺槽(508≠512);2 的幂 sk 的 shard 恰为 256 倍数所以正常,
+  sk<4096 不走分片也正常(此前"与 AIC 核数相关"的推测不成立)。上游以"行尾补零"
+  修复,本地 `decode.py` 已同步,非幂 sk 用例保留作回归守卫。
 - 对标:`test_lightning_indexer_baseline.py` 用 `native_acl.py`
   (ctypes 直绑 `aclnnQuantLightningIndexerV2`,复制自 dangyw18/Private-ascend)
   双跑;8 条用例对齐 PR Report 对标表。

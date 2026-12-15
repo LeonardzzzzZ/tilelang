@@ -328,10 +328,13 @@ DECODE_CASES = [
     dict(b=1, sk=1536, ratio=1, quant_mode=1),    # 非幂 3*512
     dict(b=1, sk=2560, ratio=1, quant_mode=1),    # 非幂 5*512
     dict(b=1, sk=3584, ratio=1, quant_mode=1),    # 非幂 7*512
-    dict(b=1, sk=5120, ratio=1, quant_mode=1),    # 非幂 10*512 (偶数倍)
-    dict(b=1, sk=7168, ratio=1, quant_mode=1),    # 非幂 14*512 (偶数倍)
-    dict(b=1, sk=9728, ratio=1, quant_mode=1),    # 非幂 19*512 (素数倍)
-    dict(b=1, sk=25600, ratio=1, quant_mode=1),   # 非幂 50*512 (大偶数倍)                                 # 非幂 sk
+    dict(b=1, sk=5120, ratio=1, quant_mode=1),    # 非幂 10*512 (shard 640, 非256倍数)
+    dict(b=1, sk=7168, ratio=1, quant_mode=1),    # 非幂 14*512 (shard 896)
+    dict(b=1, sk=9728, ratio=1, quant_mode=1),    # 非幂 19*512 (shard 1216)
+    dict(b=1, sk=25600, ratio=1, quant_mode=1),   # 非幂 50*512 (shard 3200)
+    # ^ 4608/5120/7168/9728/25600 的 shard_len 非 256 倍数: 2026-12-15 前旧 kernel
+    #   radix 直方图读未初始化行尾 UB 致越界索引/缺槽 (508!=512), 上游已用行尾补零
+    #   修复 (见 decode.py 头注)。这些点是该 bug 的回归守卫, 修复后应全部通过。
 ]
 
 
