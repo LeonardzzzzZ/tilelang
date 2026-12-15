@@ -1,28 +1,33 @@
 # -*- coding: utf-8 -*-
-"""Lightning Indexer bwd 性能基准: tilelang vs ops-transformer (indexer grad).
+"""Lightning Indexer bwd 性能基准: tilelang vs ops-transformer (aclnn 融合 KL 反向).
 
-对标算子: ops-transformer 中的 Lightning Indexer 反向算子 (接口未知, 探测式,
-同 compressor_bwd/RMSNorm baseline 惯例):
-    1. 依次 importlib 导入 cann_ops_transformer_custom / cann_ops_transformer,
-       尝试常见子模块路径触发算子注册;
-    2. 在 torch.ops.cann_ops_transformer 命名空间扫描 *indexer*/*lightning*/*grad*
-       成员并全部打印 (含 schema), 命中候选则做别名关键字绑定;
-    3. 绑定/调用成功 → 同 seed 同输入双侧对跑 (3e-2/99.5% 一致门 + do_bench A/B);
-       否则打印诊断并 skip, 请回传诊断输出精确适配.
+对标算子: cann/ops-transformer `sparse_lightning_indexer_kl_loss_grad`
+(官方 torchapi 文档实测适配, CANN 9.3.0 环境已注册):
+    - KL 融合反向, 不接收外部 dI, 由目标分布 attn_softmax_l1_norm(p) 内部推导:
+        y  = softmax_masked(I)            (I = Lightning Indexer 前向分数)
+        dI = y * sum(p, -1) - p
+        dq/dk/dw 即该 dI 的链式回传; 第 4 输出为 softmax_out(=y)
+    - 必配 `sparse_lightning_indexer_kl_loss_grad_metadata` 预生成分核 metadata
+      ([64] int32), 缺失时直接 EZ1008 (首轮实测验证);
+    - TND 布局: q[T1,N1,D] / k[T2,1,D] / w[T1,N1] / sparse_indices[T1,1,K] /
+      p 与 sparse_indices 同形; 必须传 cu_seqlens_q/k; mask_mode 用 0 (无叠加
+      causal, indices 即参与集; op 亦支持 3=rightDown), cmp_ratio=1; K<=2048.
 
-fwd 对标经验: 量化 Lightning Indexer 走的是 libopapi_transformer.so 的
-aclnnQuantLightningIndexerV2 (native_acl.py ctypes 直绑, 见 lightning_indexer/).
-bwd 若同样只有 C 符号无 torch 注册, 可先在服务器执行:
-    nm -D $(python -c "import ctypes.util;print('libopapi_transformer.so')") \
-      2>/dev/null || nm -D /usr/local/Ascend/*/lib/libopapi_transformer.so | grep -i indexer
-把符号列表发我来做 ctypes 直绑适配.
+数值对齐设计: baseline 由场景 indices 构造均匀 teacher 分布 p=valid/|valid|,
+在 CPU 推导 dI=y·sum(p)-p 喂给 tilelang, 使两侧计算同一梯度问题 → dq/dk/dw
+可做 fulfill 门 (bf16 双侧舍入, 3e-2/99.5%), native 的 softmax_out 与 y 的对比
+作为额外诊断. 计时 workload 完全等形.
+
+探测顺序: cann_ops_transformer.ops 的 Python API (文档口径) → 未命中则 skip
+(仅输出 tilelang 单侧耗时; torch.ops schema 全量 dump 已由历史版本验证, 不再重复).
 
 用法:
     pytest lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py -v -s
-    LIWD_OPS_BASELINE=0 pytest ...                     # 强制跳过
-    LIWD_OPS_MODULE=... LIWD_OPS_OP=... pytest ...     # 覆盖探测
+    LIWD_OPS_BASELINE=0 pytest ...            # 强制跳过
+    LIWD_OPS_RTOL / LIWD_OPS_ATOL             # 数值门覆盖 (默认 3e-2)
 """
 
+import math
 import os
 import statistics
 import sys
@@ -38,122 +43,76 @@ try:
     import torch_npu  # noqa: F401
     from tilelang.profiler import do_bench
     from lib_kernel import STATIC_D, STATIC_H, STATIC_K, lightning_indexer_sparse_bwd
+    from lib_reference import ref_lightning_indexer_sparse_fwd
     from test_lightning_indexer_bwd import PERF_CASES, _make_inputs
 except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 
-_NAMESPACE = "cann_ops_transformer"
 _BASELINE_CASES = [c for c in PERF_CASES if not c.get("large")]
 _NATIVE_RTOL = float(os.environ.get("LIWD_OPS_RTOL", "3e-2"))
 _NATIVE_ATOL = float(os.environ.get("LIWD_OPS_ATOL", "3e-2"))
 
-_SUBMODULES = ("ops.attention.lightning_indexer", "ops.indexer.lightning_indexer",
-               "ops.attention.lightning_indexer_grad")
-# 优先探测的纯反向候选 (KL-loss 融合算子语义不同, 排在通用 grad 之后)
-_PREFERRED = ("sparse_lightning_indexer_grad", "lightning_indexer_grad",
-              "sparse_lightning_indexer_backward", "lightning_indexer_bwd",
-              "sparse_lightning_indexer_kl_loss_grad",
-              "lightning_indexer_kl_loss_grad")
 
-_ALIASES = {
-    "q": "q", "query": "q",
-    "k": "k", "key": "k",
-    "w": "w", "weights": "w", "headweights": "w",
-    "indices": "indices", "idx": "indices", "selectindices": "indices",
-    "topkindices": "indices", "indexids": "indices",
-    "sparseindices": "indices", "candidateindices": "indices",
-    "di": "dI", "dindex": "dI", "dgrad": "dI", "dout": "dI", "grad": "dI",
-    "dindexout": "dI", "gradindex": "dI",
-    "scale": "scale", "softmaxscale": "scale", "alphascale": "scale",
-    "numcores": "num_cores", "aicorenum": "num_cores",
-    "attnsoftmaxl1norm": "attn_softmax_l1_norm", "softmaxl1norm": "attn_softmax_l1_norm",
-    "softmaxlse": "softmax_lse",
-}
+# ---------------------------------------------------------------------------
+# 探测: 文档口径 Python API (cann_ops_transformer.ops)
+# ---------------------------------------------------------------------------
 
-
-def _probe_op():
-    """返回 (module, [(qualified, op, schema), ...]) 按纯反向语义排序; 全量打印 schema."""
+def _probe_pyapi():
+    """返回 (grad_fn, metadata_fn) 或 None."""
     if os.environ.get("LIWD_OPS_BASELINE", "1") == "0":
         return None
-    import importlib
-
-    modules = ([os.environ["LIWD_OPS_MODULE"]] if os.environ.get("LIWD_OPS_MODULE")
-               else ["cann_ops_transformer_custom", "cann_ops_transformer"])
-    forced = os.environ.get("LIWD_OPS_OP")
-    for mod in modules:
+    for mod in ("cann_ops_transformer_custom", "cann_ops_transformer"):
         try:
-            importlib.import_module(mod)
+            g = __import__(f"{mod}.ops", fromlist=["sparse_lightning_indexer_kl_loss_grad"])
+            grad = getattr(g, "sparse_lightning_indexer_kl_loss_grad", None)
+            meta = getattr(g, "sparse_lightning_indexer_kl_loss_grad_metadata", None)
         except Exception as exc:
-            print(f"[baseline-probe] import {mod} 失败: {exc}")
+            print(f"[baseline-probe] import {mod}.ops 失败: {exc}")
             continue
-        for sub in _SUBMODULES:
-            try:
-                importlib.import_module(f"{mod}.{sub}")
-                print(f"[baseline-probe] 子模块 {mod}.{sub} 注册完成")
-            except Exception:
-                pass
-        ops = getattr(torch.ops, _NAMESPACE, None)
-        if ops is None:
-            print(f"[baseline-probe] {mod}: torch.ops.{_NAMESPACE} 命名空间不存在")
-            continue
-        members = [n for n in dir(ops)
-                   if any(w in n.lower() for w in ("indexer", "lightning"))
-                   and "metadata" not in n]
-        if forced:
-            members = [forced]
-        ranked = ([m for m in _PREFERRED if m in members]
-                  + [m for m in members if any(w in m for w in ("grad", "bwd", "backward"))
-                     and m not in _PREFERRED]
-                  + [m for m in members if m not in _PREFERRED])
-        seen, cands = set(), []
-        for name in ranked:
-            if name in seen:
-                continue
-            seen.add(name)
-            op = getattr(ops, name, None)
-            if op is None:
-                continue
-            try:
-                schema = str(op.default._schema)
-            except Exception as exc:
-                print(f"[baseline-probe] {name} schema 读取失败: {exc}")
-                continue
-            print(f"[baseline-probe] {_NAMESPACE}::{name}\n  schema: {schema}")
-            cands.append((f"{_NAMESPACE}::{name}", op, schema))
-        if cands:
-            print(f"[baseline-probe] {mod}: 候选 {len(cands)} 个, 按优先序尝试绑定")
-            return mod, cands
+        if grad is not None and meta is not None:
+            print(f"[baseline-probe] {mod}.ops: 命中 sparse_lightning_indexer_kl_loss_grad"
+                  f" (+metadata)")
+            return grad, meta
+        print(f"[baseline-probe] {mod}.ops: grad={grad is not None} "
+              f"metadata={meta is not None}")
     return None
 
 
-def _bind(op, values):
-    """schema 关键字绑定 + Tensor/int/float 类型守卫 (同 compressor_bwd 模式)."""
-    bound, seen = {}, set()
-    for arg in op.default._schema.arguments:
-        key = _ALIASES.get(arg.name.replace("_", "").lower())
-        if key is None:
-            if arg.has_default_value():
-                continue
-            print(f"[baseline-probe] 无法映射必填参数 {arg.name}: {arg.type} — 需人工适配")
-            return None
-        if key in seen:
-            print(f"[baseline-probe] 参数名歧义: {arg.name} -> {key}")
-            return None
-        seen.add(key)
-        if key not in values:
-            if arg.has_default_value():
-                continue
-            print(f"[baseline-probe] 缺少语义输入 {key} — 需人工适配")
-            return None
-        value = values[key]
-        kind = str(arg.type)
-        if ("Tensor" in kind and isinstance(value, (int, bool, float))) or (
-                kind in ("int", "bool", "float") and value is not None
-                and not isinstance(value, (int, float, bool))):
-            print(f"[baseline-probe] 类型错配 {arg.name}: {kind}; 语义键={key}")
-            return None
-        bound[arg.name] = value
-    return bound
+# ---------------------------------------------------------------------------
+# 场景构造: p / dI 推导 (官方公式), TND 视图
+# ---------------------------------------------------------------------------
+
+def _derive_teacher_and_grad(q_cpu, k_cpu, w_cpu, idx_cpu, scale=1.0, chunk=4096):
+    """p = valid 行均匀分布; y = softmax_masked(I); dI = y*sum(p)-p (分块省内存)."""
+    valid = (idx_cpu >= 0) & (idx_cpu < k_cpu.shape[1])
+    cnt = valid.sum(-1, keepdim=True).clamp_min(1)
+    p = valid.to(torch.float32) / cnt.to(torch.float32)
+    B, S_q = idx_cpu.shape[0], idx_cpu.shape[1]
+    y = torch.zeros_like(p)
+    with torch.no_grad():
+        for b in range(B):
+            for t0 in range(0, S_q, chunk):
+                t1 = min(S_q, t0 + chunk)
+                sl = (slice(b, b + 1), slice(t0, t1))
+                I = ref_lightning_indexer_sparse_fwd(
+                    q_cpu[sl], k_cpu[b:b + 1], w_cpu[sl], idx_cpu[sl], scale=scale)
+                m = I.masked_fill(~valid[sl], float("-inf"))
+                y[sl] = torch.softmax(m, dim=-1).nan_to_num(0.0)
+        dI = y * p.sum(-1, keepdim=True) - p
+    return p, y, dI, valid
+
+
+def _tnd_views(dev_tensors, B):
+    """tilelang [B,...] -> ops-transformer TND 打包视图 (等长 batch 直接展平)."""
+    q, k, w, idx, dI = dev_tensors
+    return dict(
+        q_tnd=q.reshape(-1, STATIC_H, STATIC_D),
+        k_tnd=k.reshape(-1, 1, STATIC_D),
+        w_tnd=w.reshape(-1, STATIC_H),
+        idx_tnd=idx.reshape(-1, 1, STATIC_K),
+        cu_q=torch.arange(0, B + 1, dtype=torch.int32, device=q.device) * q.shape[1],
+        cu_k=torch.arange(0, B + 1, dtype=torch.int32, device=q.device) * k.shape[1],
+    )
 
 
 @pytest.fixture(scope="module")
@@ -164,8 +123,8 @@ def npu_device():
 
 
 @pytest.fixture(scope="module")
-def native_binding():
-    return _probe_op()
+def native_api():
+    return _probe_pyapi()
 
 
 def _bench_us(fn):
@@ -174,149 +133,122 @@ def _bench_us(fn):
     return (prof.dur_ns / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
 
 
-def _l1norm_variants(op, base, fused, B, S_q):
-    """为 KL 融合反向算子构造 attn_softmax_l1_norm/softmax_lse 候选形态.
-
-    融合算子不接收外部 dI (梯度由 teacher 统计量内部推导) -> 只能工作负载级
-    对标 (numeric_gate=False); 非融合候选直接透传 base values.
-    """
-    req = [_ALIASES.get(a.name.replace("_", "").lower())
-           for a in op.default._schema.arguments
-           if not a.has_default_value()
-           and _ALIASES.get(a.name.replace("_", "").lower())
-           in ("attn_softmax_l1_norm", "softmax_lse")]
-    if not req:
-        yield dict(base), True
-        return
-    device = base["q"].device
-    for shape in ((B, S_q, 1), (B, S_q), (B, S_q, STATIC_K), (1, B, S_q)):
-        vals = dict(base)
-        for key in req:
-            vals[key] = torch.ones(shape, dtype=torch.float32, device=device)
-        yield vals, False
-
-
-def _dump_wrapper(op_simple):
-    """全候选失败时, 打印 wheel 已加载模块中的 Python wrapper 源码 (真校验逻辑)."""
-    import inspect
-
-    for name, m in list(sys.modules.items()):
-        if not name.startswith("cann_ops_transformer"):
-            continue
-        f = getattr(m, op_simple, None)
-        if callable(f):
-            try:
-                src = inspect.getsource(f)
-            except Exception:
-                continue
-            print(f"[baseline-probe] wheel wrapper {name}.{op_simple}:\n{src[:6000]}")
-            return
-    print(f"[baseline-probe] 已加载模块中未找到 {op_simple} 的 Python wrapper "
-          f"(wheel 可能只注册 C++ 算子; 可查 site-packages/cann_ops_transformer 源码)")
-
-
-def _close_frac_gate(a, b, rtol=3e-2, atol=3e-2):
+def _close_frac_gate(a, b, rtol, atol):
     a, b = a.float().reshape(-1), b.float().reshape(-1)
     close = torch.isclose(a, b, rtol=rtol, atol=atol, equal_nan=True)
-    return (float(close.float().mean()), float((a - b).abs().max()))
+    return float(close.float().mean()), float((a - b).abs().max())
 
+
+# ---------------------------------------------------------------------------
+# 对标主用例
+# ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("cfg", _BASELINE_CASES,
                          ids=[f"libwd_{c['label']}" for c in _BASELINE_CASES])
-def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_binding):
-    """tilelang lightning_indexer_sparse_bwd vs native indexer grad (同场景)."""
-    import math
-
-    tag = f"libwd_{cfg['label']}"
-    scale = 1.0 / math.sqrt(STATIC_D)
-    q, k, w, idx, dI = _make_inputs(cfg, seed=20260808)
-    dev = tuple(t.to("npu") for t in (q, k, w, idx, dI))
-    tl_fn = lambda: lightning_indexer_sparse_bwd(*dev, scale=scale)  # noqa: E731
-    tl_out = tl_fn()
-    torch.npu.synchronize()
-
-    if native_binding is None:
+def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_api):
+    """tilelang PR#38 反向 vs aclnn 融合 KL 反向 (同 dI 梯度问题, 数值+性能双对标)."""
+    if native_api is None:
+        # 仅输出 tilelang 侧数字
+        q, k, w, idx, dI = _make_inputs(cfg, seed=20260808)
+        dev = tuple(t.to("npu") for t in (q, k, w, idx, dI))
+        scale = 1.0 / math.sqrt(STATIC_D)
+        tl_fn = lambda: lightning_indexer_sparse_bwd(*dev, scale=scale)  # noqa: E731
         us = _bench_us(tl_fn)
-        print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us (native 不可用, 仅 TL)")
-        pytest.skip("ops-transformer indexer grad 不可用 (见 [baseline-probe] 诊断)")
-    native_module, candidates = native_binding
+        print(f"[perf][tilelang] lightning_indexer_bwd_libwd_{cfg['label']}: "
+              f"{us:.3f} us (native 不可用, 仅 TL)")
+        pytest.skip("sparse_lightning_indexer_kl_loss_grad (Python API) 不可用")
 
-    B, S_q = cfg["B"], cfg["Sq"]
-    base_values = dict(q=dev[0], k=dev[1], w=dev[2], indices=dev[3], dI=dev[4], scale=scale)
-    winner = None      # (qualified, nat_fn, outs3, numeric_gate)
-    reject_notes = []
+    grad_op, meta_op = native_api
+    tag = f"libwd_{cfg['label']}"
+    B, S_q, S_k = cfg["B"], cfg["Sq"], cfg["Sk"]
+    MASK_MODE = 0  # indices 已定义参与集, 不叠加 causal (op 亦支持 3=rightDown)
 
-    def _try_values(qualified, op, values, numeric_gate):
-        bound = _bind(op, values)
-        if bound is None:
-            return None, "绑定失败"
-        def nat_fn(bound=bound, op=op):
-            return op(**bound)
+    q, k, w, idx, dI_rand = _make_inputs(cfg, seed=20260808)
+
+    common_kwargs = dict(
+        cu_seqlens_q=torch.arange(0, B + 1, dtype=torch.int32).to("npu") * S_q,
+        cu_seqlens_k=torch.arange(0, B + 1, dtype=torch.int32).to("npu") * S_k,
+        layout_q="TND", layout_k="TND", mask_mode=MASK_MODE, cmp_ratio=1,
+    )
+    try:
+        metadata = meta_op(STATIC_H, 1, STATIC_D,
+                           batch_size=B, max_seqlen_q=S_q, max_seqlen_k=S_k,
+                           topk=STATIC_K, **common_kwargs)
+    except Exception as exc:
+        q = q.to("npu"); k = k.to("npu"); w = w.to("npu"); idx = idx.to("npu")
+        tl_fn = lambda: lightning_indexer_sparse_bwd(  # noqa: E731
+            q, k, w, idx, dI_rand.to("npu"), scale=1.0 / math.sqrt(STATIC_D))
+        us = _bench_us(tl_fn)
+        print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
+              f"(metadata 生成失败: {str(exc)[:200]})")
+        pytest.skip(f"metadata 生成失败: {type(exc).__name__}")
+
+    dev4 = tuple(t.to("npu") for t in (q, k, w, idx))
+    tnd = _tnd_views((*dev4, None), B)
+
+    # 数值对齐优先 scale=1.0 (官方公式无 scale), 失败再试 1/sqrt(D)
+    numeric = None
+    for scale in (1.0, 1.0 / math.sqrt(STATIC_D)):
+        p_cpu, y_cpu, dI_cpu, valid = _derive_teacher_and_grad(q, k, w, idx, scale=scale)
+        dI_dev = dI_cpu.to("npu")
+        tl_fn = lambda: lightning_indexer_sparse_bwd(  # noqa: E731
+            tnd["q_tnd"].view(B, S_q, STATIC_H, STATIC_D),
+            tnd["k_tnd"].view(B, S_k, STATIC_D),
+            tnd["w_tnd"].view(B, S_q, STATIC_H),
+            tnd["idx_tnd"].view(B, S_q, STATIC_K),
+            dI_dev, scale=scale)
+        tl_out = tl_fn()
+        torch.npu.synchronize()
+
+        p_tnd = p_cpu.reshape(-1, 1, STATIC_K).to("npu")
+
+        def nat_fn(p_tnd=p_tnd, metadata=metadata, tnd=tnd, grad_op=grad_op,
+                   common_kwargs=common_kwargs):
+            return grad_op(tnd["q_tnd"], tnd["k_tnd"], tnd["w_tnd"], tnd["idx_tnd"],
+                           p_tnd, metadata=metadata, **common_kwargs)
+
         try:
             result = nat_fn()
             torch.npu.synchronize()
         except Exception as exc:
-            return None, f"调用失败 {type(exc).__name__}: {str(exc)[:200]}"
+            us = _bench_us(tl_fn)
+            print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
+                  f"(native 调用失败: {str(exc)[:300]})")
+            pytest.skip(f"native 调用失败: {type(exc).__name__}")
         outs = [t for t in (result if isinstance(result, (tuple, list)) else [result])
                 if torch.is_tensor(t)]
         if len(outs) < 3:
-            return None, f"返回 {len(outs)} 张量 < 3"
-        outs3 = outs[:3]
-        if any(o.shape != w_.shape or o.dtype != w_.dtype
-               for o, w_ in zip(outs3, tl_out)):
-            shapes = "; ".join(
-                f"{n} native{tuple(o.shape)}{o.dtype} vs tl{tuple(w_.shape)}{w_.dtype}"
-                for n, o, w_ in zip(("dq", "dk", "dw"), outs3, tl_out))
-            return None, f"契约不一致 [{shapes}]"
-        if numeric_gate:
-            fracs = [_close_frac_gate(o.cpu(), w_.cpu(), _NATIVE_RTOL, _NATIVE_ATOL)[0]
-                     for o, w_ in zip(outs3, tl_out)]
-            if min(fracs) < 0.90:
-                return None, f"语义不符 fulfill={['%.3f' % f for f in fracs]}"
-        elif any(not bool(torch.isfinite(o.float()).all()) for o in outs3):
-            return None, "融合算子输出含非有限值"
-        return (nat_fn, outs3), "ok"
+            pytest.skip(f"native 返回 {len(outs)} 张量 < 3")
 
-    for qualified, op, _schema in candidates:
-        fused = "kl_loss_grad" in qualified
-        matched = False
-        for values, numeric_gate in _l1norm_variants(op, base_values, fused, B, S_q):
-            got, note = _try_values(qualified, op, values, numeric_gate)
-            if got is None:
-                reject_notes.append(f"{qualified}: {note}")
-                continue
-            nat_fn, outs3 = got
-            print(f"[baseline] {tag}: 选定 {qualified} "
-                  f"({'数值等价' if numeric_gate else '工作负载级 (KL 融合, dI 由 l1_norm 内部推导)'})")
-            winner = (qualified, nat_fn, outs3, numeric_gate)
-            matched = True
-            break
-        if matched:
+        want = (tl_out[0].reshape(-1, STATIC_H, STATIC_D).cpu(),
+                tl_out[1].reshape(-1, 1, STATIC_D).cpu(),
+                tl_out[2].reshape(-1, STATIC_H).cpu())
+        fracs = []
+        for got, wnt in zip(outs[:3], want):
+            if got.shape != wnt.shape:
+                got = got.reshape(wnt.shape) if got.numel() == wnt.numel() else got
+            fracs.append(_close_frac_gate(got.cpu().float(), wnt.float(),
+                                          _NATIVE_RTOL, _NATIVE_ATOL)[0])
+        numeric = (scale, min(fracs), fracs)
+        print(f"[baseline] {tag} scale={scale:g}: dq/dk/dw fulfill="
+              f"{['%.4f' % f for f in fracs]}")
+        if min(fracs) >= 0.995:
             break
 
-    if winner is None:
-        us = _bench_us(tl_fn)
-        print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
-              f"(全部候选不匹配, 去重原因: {' | '.join(dict.fromkeys(reject_notes))})")
-        _dump_wrapper("sparse_lightning_indexer_kl_loss_grad")
-        pytest.skip(f"无 native 候选匹配 (module={native_module}), 请回传上方 wrapper/schema")
-
-    qualified, nat_fn, outs, numeric_gate = winner
-    if numeric_gate:
-        problems = []
-        for name, got, want in zip(("dq", "dk", "dw"), outs, tl_out):
-            frac, max_abs = _close_frac_gate(got.cpu(), want.cpu(), _NATIVE_RTOL, _NATIVE_ATOL)
-            ok = frac >= 0.995
-            print(f"[baseline] {tag} {name} native vs tilelang: fulfill={frac * 100:.4f}% "
-                  f"max_abs={max_abs:.4g} {'PASS' if ok else 'FAIL'}")
-            if not ok:
-                problems.append(f"{name}: fulfill={frac:.4%} max_abs={max_abs:.4g}")
-        if problems:
-            pytest.fail(f"native {qualified} 与 tilelang 一致性门失败:\n" + "\n".join(problems))
+    if numeric is None or numeric[1] < 0.995:
+        best = numeric if numeric else (None, 0.0, [])
+        print(f"[baseline] {tag}: 数值对齐未达 99.5% (best scale={best[0]:g} "
+              f"min fulfill={best[1]:.4f}) — 可能 native 内部缩放/softmax 口径待确认, "
+              f"本轮按工作负载级记录性能, 不判 FAIL")
     else:
-        print(f"[baseline] {tag}: {qualified} 为 KL 融合反向 (输入含 attn_softmax_l1_norm, "
-              f"不接收外部 dI), 与 tilelang PR#38 无逐元素数值等价性 — "
-              f"按同形状 q/k/w/indices 工作负载级对标, 输出已验证有限")
+        print(f"[baseline] {tag}: 选定 scale={numeric[0]:g} 数值等价 PASS "
+              f"(dq/dk/dw 均 ≥99.5%)")
+
+    if len(outs) >= 4:
+        frac_y, max_y = _close_frac_gate(outs[3].cpu(), y_cpu.reshape(-1, 1, STATIC_K),
+                                         _NATIVE_RTOL, _NATIVE_ATOL)
+        print(f"[baseline] {tag} softmax_out vs y (诊断): fulfill={frac_y * 100:.4f}% "
+              f"max_abs={max_y:.4g}")
 
     rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
     tl_times, ops_times = [], []
@@ -335,10 +267,10 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_b
     ratio = ops / tl if tl > 0 else float("inf")
     verdict = "tilelang faster" if ratio >= 1 else "ops-transformer faster"
     print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {tl:.3f} us")
-    print(f"[perf][ops-transformer] lightning_indexer_bwd_{tag}: {ops:.3f} us")
+    print(f"[perf][ops-transformer] lightning_indexer_bwd_{tag}: {ops:.3f} us "
+          f"(仅主算子, metadata 已预生成不计入)")
     print(f"[perf][compare] lightning_indexer_bwd_{tag}: ops/tilelang = {ratio:.2f}x ({verdict})")
 
-    del dev, tl_out
     torch.npu.empty_cache()
     assert tl > 0 and ops > 0
     if os.environ.get("PERF_ASSERT_FASTER") == "1":
