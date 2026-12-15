@@ -1,23 +1,24 @@
 # -*- coding: utf-8 -*-
-"""M-GroupGemm 性能基准: tilelang vs ops-transformer 分组矩阵乘算子.
+"""M-GroupGemm 性能基准: tilelang deepgemm vs ops-transformer gmm/grouped_matmul.
 
-注意: 需求单写的对标算子是 "ops-transformer 中的 compressor grad" —— 与 M 分组
-GEMM 语义无关, 疑为上一算子条目的笔误。本脚本按 ops-transformer 的分组矩阵乘
-家族做探测 (m_grouped_matmul / grouped_matmul / mc2 系列), 并全量 dump 命中
-schema; 若确认对标目标另有其算子, 用 MGEMM_OPS_OP=<qualname> 直接指定即可。
+对标算子 (需求指定, cann/ops-transformer gmm/grouped_matmul @6a038b4):
+    aclnnGroupedMatmulV5 —— M 轴分组 (groupType=0), 采用文档场景表第 2 行:
+    x 单 Tensor [M_total, K] + weight 单 3D Tensor (g, N, K) +
+    groupList = 各组 M 的累积和 (groupListType=0, INT64) + splitItem=3 单 Tensor
+    输出 y [M_total, N]; 非量化 BF16→BF16 (950PR/DT 支持)。
+    torch 侧入口按优先级探测: torch_npu.npu_grouped_matmul →
+    torch.ops.npu.npu_grouped_matmul → torch.ops.cann_ops_transformer.grouped_matmul(_v5)
+    → 命名空间 grouped/matmul/gemm/mc2 全量 schema dump。
 
-探测流程 (同 compressor_bwd/lightning_indexer_bwd 惯例):
-    1. importlib 导入 cann_ops_transformer_custom / cann_ops_transformer;
-    2. 扫描 torch.ops 相关命名空间中 *grouped*/*matmul*/*gemm*/*mc2* 成员,
-       逐个打印 schema;
-    3. 候选按别名表 (A/x, B/weight, offset_list/group_list, D/out) 关键字绑定,
-       绑定 + 试调用 + 输出契约全过才进入 A/B 计时;
-    4. 任一环节失败 → 打印诊断并 skip (tilelang 数字照常输出)。
+数值口径: native y 是**密集**分组 (ΣM_g 行, 无 256 对齐间隙), tilelang D 是
+    psum 对齐布局; 两侧同数据按组切片对比 ([dense_off, +M_g) vs [start_g, end_g))。
+    本 perf 用例的 ends 全为 256 的倍数 → dense 与 aligned 重合, 但切片逻辑仍按
+    通用方式实现。判据: 3e-2/99.5% fulfill (bf16 双侧舍入) + max_abs 打印。
 
 用法:
     pytest mgroupgemm/test_mgroupgemm_baseline.py -v -s
-    MGEMM_OPS_BASELINE=0 pytest ...                 # 强制跳过
-    MGEMM_OPS_MODULE=... MGEMM_OPS_OP=... pytest ...  # 覆盖
+    MGEMM_OPS_BASELINE=0 pytest ...                       # 强制跳过
+    MGEMM_OPS_OP=torch_npu.npu_grouped_matmul 等 pytest ...  # 直接指定入口
 """
 
 import os
@@ -32,7 +33,7 @@ if _THIS_DIR not in sys.path:
 
 try:
     import torch
-    import torch_npu  # noqa: F401
+    import torch_npu
     from tilelang.profiler import do_bench
     from deepgemm import m_grouped_bf16_gemm_nt_contiguous
     from test_mgroupgemm import PERF_CASES, _build_grouped
@@ -40,79 +41,133 @@ except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 
 _BASELINE_CASES = [c for c in PERF_CASES if not c.get("large") and not c.get("fp8")]
-_SCAN_WORDS = ("grouped", "matmul", "gemm", "mc2")
-_KEYWORDS = ("m_grouped_matmul", "grouped_matmul", "m_grouped_gemm", "grouped_gemm")
-_ALIASES = {
-    "a": "A", "x": "A", "input": "A", "tensorx": "A", "activations": "A",
-    "b": "B", "weight": "B", "queryweight": "B", "expertinputs": "B",
-    "group_list": "grouped_layout", "offsetlist": "grouped_layout",
-    "groupedlayout": "grouped_layout", "grouplist": "grouped_layout",
-    "expert_ids": "grouped_layout", "counts": "grouped_layout",
-}
+_SCAN_WORDS = ("grouped", "matmul", "mc2")
+
+
+# ---------------------------------------------------------------------------
+# 入口探测
+# ---------------------------------------------------------------------------
+
+def _log_schema(fn, label):
+    try:
+        packet = fn
+        if hasattr(packet, "default") and hasattr(packet.default, "_schema"):
+            print(f"[baseline-probe] {label} schema: {packet.default._schema}")
+    except Exception:
+        pass
 
 
 def _probe():
-    """返回 (module, [(qualified, op, schema)]) 或 None; 全量打印候选 schema."""
+    """返回 (source_name, callable) 或 None."""
     if os.environ.get("MGEMM_OPS_BASELINE", "1") == "0":
         return None
-    import importlib
-
-    modules = ([os.environ["MGEMM_OPS_MODULE"]] if os.environ.get("MGEMM_OPS_MODULE")
-               else ["cann_ops_transformer_custom", "cann_ops_transformer"])
     forced = os.environ.get("MGEMM_OPS_OP")
-    for mod in modules:
-        try:
-            importlib.import_module(mod)
-        except Exception as exc:
-            print(f"[baseline-probe] import {mod} 失败: {exc}")
-            continue
-        found = []
-        for ns_name in ("cann_ops_transformer", "custom"):
-            ns = getattr(torch.ops, ns_name, None)
-            if ns is None:
-                continue
-            names = [n for n in dir(ns) if any(w in n.lower() for w in _SCAN_WORDS)]
-            for name in names:
-                if forced and name != forced:
-                    continue
-                op = getattr(ns, name)
-                try:
-                    schema = str(op.default._schema)
-                except Exception as exc:
-                    print(f"[baseline-probe] {ns_name}::{name} schema 失败: {exc}")
-                    continue
-                found.append((f"{ns_name}::{name}", op, schema))
-        for qualified, _op, schema in found:
-            print(f"[baseline-probe] {mod} 命中 {qualified}\n  schema: {schema}")
-        if found:
-            found.sort(key=lambda t: (0 if any(k in t[0] for k in _KEYWORDS) else 1,
-                                      "metadata" in t[0], t[0]))
-            return mod, found
-        print(f"[baseline-probe] {mod}: 无 grouped/gemm/mc2 相关成员")
+    if forced:
+        obj = torch
+        for part in forced.split("."):
+            obj = getattr(obj, part, None)
+            if obj is None:
+                print(f"[baseline-probe] 指定入口 {forced} 不存在")
+                return None
+        return forced, obj
+    candidates = [
+        ("torch_npu.npu_grouped_matmul", getattr(torch_npu, "npu_grouped_matmul", None)),
+    ]
+    ns = getattr(torch.ops, "npu", None)
+    if ns is not None:
+        candidates.append(("torch.ops.npu.npu_grouped_matmul",
+                           getattr(ns, "npu_grouped_matmul", None)))
+    for name in ("grouped_matmul", "grouped_matmul_v5", "npu_grouped_matmul"):
+        tns = getattr(torch.ops, "cann_ops_transformer", None)
+        if tns is not None:
+            obj = getattr(tns, name, None)
+            if obj is not None:
+                _log_schema(obj, f"torch.ops.cann_ops_transformer.{name}")
+            candidates.append((f"torch.ops.cann_ops_transformer.{name}", obj))
+    for name, obj in candidates:
+        if obj is not None:
+            print(f"[baseline-probe] 命中入口: {name}")
+            return name, obj
+    tns = getattr(torch.ops, "cann_ops_transformer", None)
+    members = [n for n in dir(tns) if any(w in n.lower() for w in _SCAN_WORDS)] if tns else []
+    print(f"[baseline-probe] 未命中已知入口; cann_ops_transformer grouped/matmul/mc2 成员 = {members}")
     return None
 
 
-def _bind(op, values):
-    bound, seen = {}, set()
-    for arg in op.default._schema.arguments:
-        key = _ALIASES.get(arg.name.replace("_", "").lower())
-        if key is None:
-            if arg.has_default_value():
-                continue
-            print(f"[baseline-probe] 无法映射必填参数 {arg.name}: {arg.type}")
-            return None
-        if key in seen:
-            print(f"[baseline-probe] 参数歧义 {arg.name} -> {key}")
-            return None
-        seen.add(key)
-        if key not in values:
-            if arg.has_default_value():
-                continue
-            print(f"[baseline-probe] 缺少语义输入 {key}")
-            return None
-        bound[arg.name] = values[key]
-    return bound
+# ---------------------------------------------------------------------------
+# native 调用适配 (签名随版本差异大: introspect + 多形态尝试)
+# ---------------------------------------------------------------------------
 
+def _supported_kwargs(fn):
+    import inspect
+
+    try:
+        sig = inspect.signature(fn)
+        names = set(sig.parameters)
+        if any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
+            return None
+        return names
+    except (ValueError, TypeError):
+        return None
+
+
+def _make_call(fn, x2d, w3d, gl, group_list_type):
+    """返回 (call, 描述): 依参数名适配常见 npu_grouped_matmul 签名族."""
+    allowed = _supported_kwargs(fn)
+
+    def kw_supported(kw):
+        return allowed is None or all(k in allowed for k in kw)
+
+    gl_part = ({"group_list": gl, "group_list_type": group_list_type}
+               if group_list_type is not None else {"group_list": gl})
+    attempts = [
+        ("kw-full(bias/out_dtype/glt)",
+         dict(x=[x2d], weight=[w3d], bias_list=None, group_type=0,
+              out_dtype=torch.bfloat16, **gl_part)),
+        ("kw-min(group_list/gt)",
+         dict(x=[x2d], weight=[w3d], group_type=0, **gl_part)),
+    ]
+    for desc, spec in attempts:
+        if kw_supported(spec):
+            def call(fn=fn, spec=spec):
+                return fn(**spec)
+            return call, desc
+
+    # 位置参回退: (x, weight, bias_list, group_list, group_type[, glt][, out_dtype])
+    for args in (
+        ([x2d], [w3d], None, gl, 0),
+        ([x2d], [w3d], None, gl, 0, torch.bfloat16),
+        ([x2d], [w3d], None, gl, 0, group_list_type or 0, torch.bfloat16),
+    ):
+        def call(fn=fn, args=args):
+            return fn(*args)
+        return call, f"pos(len={len(args)})"
+    return None, None
+    for desc, spec, kind in attempts:
+        try:
+            if kind == "kw":
+                if not ok(**spec):
+                    continue
+
+                def call(fn=fn, spec=spec):
+                    return fn(**spec)
+            else:
+                n = 5 if spec == "pos5" else 6
+                args = ([x2d], [w3d], None, gl_cumsum, 0)[:n]
+                if n == 6:
+                    args = args + (torch.bfloat16,)
+
+                def call(fn=fn, args=args):
+                    return fn(*args)
+            return call, desc
+        except Exception:
+            continue
+    return None, None
+
+
+# ---------------------------------------------------------------------------
+# 测试
+# ---------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
 def npu_device():
@@ -122,7 +177,7 @@ def npu_device():
 
 
 @pytest.fixture(scope="module")
-def native_candidates():
+def native_entry():
     return _probe()
 
 
@@ -132,73 +187,109 @@ def _bench_us(fn):
     return (prof.dur_ns / 1e3) if hasattr(prof, "dur_ns") else float(prof) * 1000
 
 
+def _first_tensor(out):
+    if torch.is_tensor(out):
+        return out
+    if isinstance(out, (tuple, list)):
+        for t in out:
+            if torch.is_tensor(t):
+                return t
+    return None
+
+
 @pytest.mark.parametrize("cfg", _BASELINE_CASES,
                          ids=[f"mgbl_{c['label']}" for c in _BASELINE_CASES])
-def test_mgroupgemm_perf_vs_ops_transformer(cfg, npu_device, native_candidates):
-    """tilelang m_grouped_bf16_gemm_nt vs ops-transformer 分组 matmul (同权重同输入)."""
+def test_mgroupgemm_perf_vs_grouped_matmul(cfg, npu_device, native_entry):
+    """tilelang m_grouped_bf16_gemm_nt vs aclnnGroupedMatmulV5 (M 轴分组同数据)."""
     tag = f"mgbl_{cfg['label']}"
     built = _build_grouped(cfg)
     m_alloc, N, K = built["m_alloc"], built["N"], built["K"]
-    a = built["a"].to(npu_device)
-    b = built["b"].to(npu_device)
+    bounds = built["bounds"]
+    mgs = [e - s for s, e in bounds]
+    m_total = sum(mgs)
+
+    a = built["a"].to(npu_device)          # tilelang: aligned 打包 [m_alloc, K]
+    b3 = built["b"].to(npu_device)         # [G, N, K]
     layout = built["layout"].to(npu_device)
     d_tl = torch.empty((m_alloc, N), dtype=torch.bfloat16, device=npu_device)
-    tl_fn = lambda: m_grouped_bf16_gemm_nt_contiguous(a, b, d_tl, layout)  # noqa: E731
+    tl_fn = lambda: m_grouped_bf16_gemm_nt_contiguous(a, b3, d_tl, layout)  # noqa: E731
     tl_fn()
     torch.npu.synchronize()
 
-    if native_candidates is None:
+    if native_entry is None:
         us = _bench_us(tl_fn)
-        print(f"[perf][tilelang] mgroupgemm_{tag}: {us:.3f} us (native 不可用, 仅 TL)")
-        pytest.skip("ops-transformer 分组 matmul 未命中 (见 [baseline-probe])")
+        print(f"[perf][tilelang] mgroupgemm_{tag}: {us:.3f} us (native 入口未命中, 仅 TL)")
+        pytest.skip("npu_grouped_matmul / grouped_matmul 入口不可用 (见 [baseline-probe])")
+    source, fn = native_entry
 
-    values = dict(A=a, B=b, grouped_layout=layout)
-    winner = None
-    notes = []
-    for qualified, op, _schema in native_candidates:
-        bound = _bind(op, values)
-        if bound is None:
-            notes.append(f"{qualified}: 绑定失败")
+    # native 输入: 密集打包 (从同一 tilelang A 按有效行拼接)
+    a_cpu = built["a"]
+    x_dense = torch.cat([a_cpu[s:e] for s, e in bounds if e > s]).contiguous().to(npu_device)
+
+    call, desc, y = None, None, None
+    errors = []
+    import itertools
+
+    gl_cumsum = torch.tensor(list(itertools.accumulate(mgs)),
+                             dtype=torch.int64, device=npu_device)
+    gl_counts = torch.tensor(mgs, dtype=torch.int64, device=npu_device)
+    w3d_t = b3.transpose(1, 2).contiguous()
+    for vdesc, wv, glv, glt in (
+        ("w(g,N,K) cumsum/glt0", b3, gl_cumsum, 0),
+        ("w(g,N,K) counts/glt1", b3, gl_counts, 1),
+        ("w(g,K,N) cumsum/glt0", w3d_t, gl_cumsum, 0),
+        ("w(g,K,N) counts/glt1", w3d_t, gl_counts, 1),
+    ):
+        cand, kdesc = _make_call(fn, x_dense, wv, glv, glt)
+        if cand is None:
             continue
-
-        def nat_fn(bound=bound, op=op):
-            return op(**bound)
-
         try:
-            out = nat_fn()
+            out = cand()
             torch.npu.synchronize()
         except Exception as exc:
-            notes.append(f"{qualified}: 调用失败 {str(exc)[:120]}")
+            errors.append(f"{vdesc}[{kdesc}]: {str(exc)[:150]}")
             continue
-        d = out if torch.is_tensor(out) else (out[0] if isinstance(out, (tuple, list))
-                                              and torch.is_tensor(out[0]) else None)
-        if d is None or d.shape != d_tl.shape or d.dtype != d_tl.dtype:
-            got = None if d is None else (tuple(d.shape), d.dtype)
-            notes.append(f"{qualified}: 输出契约 {got} vs {tuple(d_tl.shape)},{d_tl.dtype}")
+        got = _first_tensor(out)
+        if got is None or got.numel() != m_total * N:
+            errors.append(f"{vdesc}[{kdesc}]: 输出 "
+                          f"{None if got is None else tuple(got.shape)} != ({m_total},{N})")
             continue
-        close = torch.isclose(d.float().cpu(), d_tl.float().cpu(), rtol=3e-2, atol=3e-2)
-        frac = float(close.float().mean())
-        print(f"[baseline] {tag}: {qualified} fulfill={frac * 100:.4f}%")
-        if frac < 0.99:
-            notes.append(f"{qualified}: 数值不符 ({frac:.3f})")
-            continue
-        winner = (qualified, nat_fn, d)
+        call, y, desc = cand, got.reshape(m_total, N), f"{vdesc} [{kdesc}]"
         break
 
-    if winner is None:
+    if call is None or y is None:
         us = _bench_us(tl_fn)
         print(f"[perf][tilelang] mgroupgemm_{tag}: {us:.3f} us "
-              f"(候选全不匹配: {' | '.join(notes[:4])})")
-        pytest.skip("无匹配的 native 分组 matmul, 请确认对标算子名 (MGEMM_OPS_OP)")
+              f"(native 变体全失败: {' | '.join(errors[:3]) or '签名不可适配'})")
+        pytest.skip(f"{source} 调用适配失败")
 
-    qualified, nat_fn, _d = winner
+    # 分片对照: native 密集 vs tilelang psum 对齐
+    problems = []
+    doff = 0
+    for (s, e) in bounds:
+        mg = e - s
+        if mg <= 0:
+            continue
+        seg_n = y[doff:doff + mg].float().cpu()
+        seg_t = d_tl[s:e].float().cpu()
+        close = torch.isclose(seg_n, seg_t, rtol=3e-2, atol=3e-2)
+        frac = float(close.float().mean())
+        if frac < 0.995:
+            problems.append(f"group[{s},{e}) fulfill={frac:.4f} "
+                            f"max_abs={(seg_n - seg_t).abs().max():.4g}")
+        doff += mg
+    total_note = "OK" if not problems else "; ".join(problems[:3])
+    print(f"[baseline] {tag} {source} [{desc}]: 分组对照 {'PASS' if not problems else total_note}")
+    if problems:
+        pytest.fail(f"native grouped_matmul vs tilelang 不一致:\n" + "\n".join(problems))
+
     rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
     tl_times, ops_times = [], []
     for i in range(rounds):
         if i % 2 == 0:
-            tl_us, ops_us = _bench_us(tl_fn), _bench_us(nat_fn)
+            tl_us, ops_us = _bench_us(tl_fn), _bench_us(call)
         else:
-            ops_us, tl_us = _bench_us(nat_fn), _bench_us(tl_fn)
+            ops_us, tl_us = _bench_us(call), _bench_us(tl_fn)
         tl_times.append(tl_us)
         ops_times.append(ops_us)
         if rounds > 1:
@@ -207,8 +298,11 @@ def test_mgroupgemm_perf_vs_ops_transformer(cfg, npu_device, native_candidates):
     ops = statistics.median(ops_times)
     ratio = ops / tl if tl > 0 else float("inf")
     verdict = "tilelang faster" if ratio >= 1 else "ops-transformer faster"
-    print(f"[perf][tilelang] mgroupgemm_{tag}: {tl:.3f} us")
-    print(f"[perf][ops-transformer] mgroupgemm_{tag}: {ops:.3f} us ({qualified})")
+    flops = 2.0 * m_total * N * K
+    print(f"[perf][tilelang] mgroupgemm_{tag}: {tl:.3f} us | "
+          f"{flops / (tl * 1e-6) / 1e12:.1f} TFLOPS")
+    print(f"[perf][ops-transformer] mgroupgemm_{tag}: {ops:.3f} us | "
+          f"{flops / (ops * 1e-6) / 1e12:.1f} TFLOPS ({source})")
     print(f"[perf][compare] mgroupgemm_{tag}: ops/tilelang = {ratio:.2f}x ({verdict})")
     assert tl > 0 and ops > 0
     if os.environ.get("PERF_ASSERT_FASTER") == "1":
