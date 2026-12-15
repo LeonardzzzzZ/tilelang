@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-12-15 10:45:23
-# 用例总数: 587
+# 生成时间: 2026-12-15 10:57:08
+# 用例总数: 612
 #   compressor_bwd/test_compressor_bwd.py: 40
 #   compressor_bwd/test_compressor_bwd_baseline.py: 8
 #   compressor_fwd/test_compressor_fwd.py: 34
@@ -21,6 +21,8 @@
 #   lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py: 4
 #   m3_sparse_gqa/test_m3_sparse_gqa.py: 39
 #   m3_sparse_gqa/test_m3_sparse_gqa_baseline.py: 7
+#   mgroupgemm/test_mgroupgemm.py: 23
+#   mgroupgemm/test_mgroupgemm_baseline.py: 2
 #   mha/test_mha.py: 30
 #   mha/test_mha_baseline.py: 8
 #   mhc/test_mhc.py: 60
@@ -407,6 +409,31 @@ m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc
 m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc[m3bl_B16-Q512-KV4096-T16-bfloat16-NHD]
 m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc[m3bl_B1-Q4096-KV4096-T16-bfloat16-NHD]
 m3_sparse_gqa/test_m3_sparse_gqa_baseline.py::test_m3_sparse_gqa_perf_vs_ascendc[m3bl_B1-Q8192-KV8192-T16-bfloat16-NHD]
+mgroupgemm/test_mgroupgemm.py::test_case_configs_satisfy_kernel_constraints
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_bf16_correctness[mgg_upstream-g2]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_bf16_correctness[mgg_g1-full]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_bf16_correctness[mgg_end-on-align]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_bf16_correctness[mgg_zero-gap-group]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_bf16_correctness[mgg_gaps-mixed]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_bf16_correctness[mgg_g1-single]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_bf16_correctness[mgg_g127-many]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_bf16_correctness[mgg_wl-g8]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_bf16_correctness[mgg_wl-g8-uneven]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_bf16_fp32_output
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_fp8_correctness[mgg_fp8-small]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_fp8_correctness[mgg_fp8-gaps]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_fp8_correctness[mgg_fp8-wl-g8]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_fp8_power_of_two_scales
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_fp8_int16_packed_scales
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_rejects_invalid
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_perf[mgg_bf16-m8k-g8]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_perf[mgg_bf16-m32k-g8]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_perf[mgg_fp8-m8k-g8]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_perf[mgg_fp8-m32k-g8]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_perf[mgg_bf16-m64k-g64]
+mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_perf[mgg_fp8-m1024-g1]
+mgroupgemm/test_mgroupgemm_baseline.py::test_mgroupgemm_perf_vs_ops_transformer[mgbl_bf16-m8k-g8]
+mgroupgemm/test_mgroupgemm_baseline.py::test_mgroupgemm_perf_vs_ops_transformer[mgbl_bf16-m32k-g8]
 mha/test_mha.py::test_case_configs_satisfy_kernel_constraints
 mha/test_mha.py::test_mha_correctness[mha_static_q128-k128]
 mha/test_mha.py::test_mha_correctness[mha_static_q256-k256]

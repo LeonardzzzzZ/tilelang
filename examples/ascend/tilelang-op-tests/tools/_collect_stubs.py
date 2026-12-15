@@ -206,6 +206,15 @@ def install():
     profiler, _ = _ensure_module("tilelang.profiler")
     _set_default(profiler, do_bench=lambda *a, **k: None)
 
+    # ---- tilelang_deepgemm_heuristics (mgroupgemm/deepgemm config.py 依赖) ----
+    heur, heur_stubbed = _ensure_module("tilelang_deepgemm_heuristics")
+    if heur_stubbed:
+        _set_default(
+            heur,
+            select_gemm_config=lambda *a, **k: None,
+            select_transform_sf_config=lambda *a, **k: None,
+        )
+
     # ---- tvm (dsa kernel 依赖 from tvm import tirx; m3_sparse_gqa 依赖 from tvm.target import Target) ----
     tvm, stubbed = _ensure_module("tvm")
     if stubbed:

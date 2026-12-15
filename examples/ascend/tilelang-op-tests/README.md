@@ -94,6 +94,12 @@ tilelang-op-tests/
 │   ├── lib_api.py          # 包入口 (逐字, 原 __init__.py, 相对导入平铺)
 │   ├── test_lightning_indexer_bwd.py          # 集成 pytest: 精度/边界/累加/动态复用 + 8 perf 点
 │   └── test_lightning_indexer_bwd_baseline.py # 性能对标 ops-transformer indexer grad (探测式)
+├── mgroupgemm/             # M-GroupGemm (deepgemm 分组矩阵乘) 算子
+│   ├── deepgemm/           # 上游整包逐字 (api/config/epilogue/kernels + _heuristics.pyx,
+│   │                       #   相对导入原生保持, tile-ai/tilelang main d6ae2bc)
+│   ├── build_heuristics.py # tilelang_deepgemm_heuristics 本地构建兜底 (cythonize)
+│   ├── test_mgroupgemm.py          # 集成 pytest: bf16/fp8 精度(精确门)+ 边界 + 6 perf 点
+│   └── test_mgroupgemm_baseline.py # 性能对标 ops-transformer 分组 matmul (探测式)
 ├── mixed_triton_tilelang/  # triton-ascend 与 tilelang 混合部署验证
 │   ├── test_mixed_deployment.py   # pytest 入口 (同进程 + 跨进程场景)
 │   ├── triton_matmul.py           # triton 侧 matmul (官方教程 03 复制) + 校验入口
@@ -271,6 +277,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | Compressor bwd | —(仅全局) | —(仅全局) | `COMPRESSOR_BWD_NATIVE=0` | `COMPRESSOR_BWD_NATIVE_MODULE`/`COMPRESSOR_BWD_NATIVE_OP`、`COMPRESSOR_BWD_BENCH_BACKEND`、`COMPRESSOR_BWD_LARGE=1`(大 T 用例) |
 | M3 Sparse GQA(对标) | —(仅全局) | —(仅全局) | `M3GQA_OPS_BASELINE=0` | `M3GQA_OPS_INNER_PRECISE`(native 精度档,默认4)、`M3GQA_BENCH_BACKEND`、`M3GQA_LARGE=1`(4k/8k 大场景) |
 | Lightning Indexer bwd | —(仅全局) | —(仅全局) | `LIWD_OPS_BASELINE=0` | `LIWD_OPS_RTOL`/`LIWD_OPS_ATOL`(数值门覆盖)、`LIBWD_BENCH_BACKEND`、`LIBWD_LARGE=1`(64k/1M 上界)、`LIBWD_COMPILE_AUDIT=1`(离线 CCE 审计) |
+| M-GroupGemm | —(仅全局) | —(仅全局) | `MGEMM_OPS_BASELINE=0` | `MGEMM_OPS_MODULE`/`MGEMM_OPS_OP`(对标算子覆盖)、`MGEMM_BENCH_BACKEND`、`MGEMM_LARGE=1`(m64k 大 perf) |
 
 其他:`MIXED_WORKER_TIMEOUT`(混合部署 worker 超时秒数,默认 900)。
 
@@ -570,7 +577,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | 规格泛化 | `r2-d64`、`r3-d4096`、`r33-d512_nogamma`、`r1000-d8192`、`r16384-d8192`(分块参考) |
 | 性能(rows×dim) | `r2/r64/r1024/r16384/r131072/r1048576-d1792`、`r1048576-d64`(上下界角)、`r1048576-d8192`(全上界角)、`r65536-d4096`、`r242144-d1792`(非常规大数) |
 
-### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA / FlashMLA / RMSNorm / Lightning Indexer / Compressor / M3 Sparse GQA / Lightning Indexer bwd)
+### 性能基准(MHA / KDA / QSA / GQA-FIA / MLA / FlashMLA / RMSNorm / Lightning Indexer / Compressor / M3 Sparse GQA / Lightning Indexer bwd / M-GroupGemm)
 
 | 算子 | 基准脚本 | 对标算子 | 状态 |
 |---|---|---|---|
@@ -588,6 +595,7 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | Compressor fwd | `compressor_fwd/test_compressor_fwd_baseline.py` | ops-transformer `compressor`(实测 CANN 9.3.0.B080 命中 `_compressor_forward`,schema 关键字绑定) | ✅ 已实测命中(9 条用例,全部来自 PR performance.csv,打印 CSV 参考值);未命中时 [baseline-probe] 诊断并 skip |
 | Compressor bwd | `compressor_bwd/test_compressor_bwd_baseline.py` | ops-transformer `compressor_grad`(实测命中 `_compressor_backward`: d_cmp_kv/softmax_score 参数名,无 out_cu_seqlens,4 张量返回) | ✅ schema 已实测适配(别名表含 dcmpkv/softmaxscore;shape 不符回退展平比较;调用失败打印诊断并 skip);7 条用例 |
 | M3 Sparse GQA | `m3_sparse_gqa/test_m3_sparse_gqa_baseline.py` | ops-transformer **experimental/attention/minimax_sparse_attention_split_kv**(`torch.ops.custom.npu_minimax_sparse_attention_split_kv`, PA paged + TND) | ⚠️ 需编译安装该算子 torch_ops_extension(build_and_install.sh);同场景 CSR 复用 opst golden;未安装时 [baseline-probe] 诊断并 skip(TL 数字照常输出);5+2 条用例 |
+| M-GroupGemm | `mgroupgemm/test_mgroupgemm_baseline.py` | ops-transformer 分组 matmul 家族(m_grouped_matmul/mc2 等, 探测式; 需求单原写 "compressor grad" 疑为笔误) | 🔶 未命中时输出 [baseline-probe] schema 诊断并 skip(TL 数字照常输出);可用 `MGEMM_OPS_OP=` 直指算子;2 条用例 |
 | Lightning Indexer bwd | `lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py` | ops-transformer `sparse_lightning_indexer_kl_loss_grad`(官方 torchapi 适配:KL 融合反向 `dI=y·Σp−p`,配套 metadata 预生成,TND 3D 视图 + mask_mode=0) | ✅ 已实测走通(4k/8k 数值门 PASS);baseline 用 p=valid 均匀分布反推同一 dI 喂 tilelang → dq/dk/dw 数值级门(3e-2/99.5%,双 scale 尝试)+ softmax_out 核对;16k-causal 点因 native 主算子设备端崩溃(507015,粘性毒化进程流)暂移出(shape 仍在主测试 perf 表);4 条用例 |
 
 - MHA 基准:先 `flash_attn_metadata` 再 `flash_attn`(BSND、B=1、H=1、同 seed 同输入、
@@ -794,6 +802,27 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
   metadata 不计入计时。实测 4k/8k 全通过;**16k-causal 场景 native 主算子设备端
   崩溃(507015)且粘性毒化进程流,该点已移出对标表**(shape 仍在主测试 perf,
   tilelang 数字正常;建议 `pytest -n 5` 进程隔离跑对标)。
+
+## M-GroupGemm 算子说明(mgroupgemm)
+
+- 来源 [tile-ai/tilelang main](https://github.com/tile-ai/tilelang/tree/main/examples/ascend/deepgemm)
+  (commit d6ae2bc),整包逐字复制为 `deepgemm/` 子包——上游自带相对导入,无需平铺;
+  Cython 启发式模块 `tilelang_deepgemm_heuristics` 随 tilelang-asc 原生库分发,
+  缺失时用 `mgroupgemm/build_heuristics.py` 本地 cythonize 构建。
+- 被测入口:`m_grouped_bf16_gemm_nt_contiguous` / `m_grouped_fp8_gemm_nt_contiguous`
+  (compiled_dims="nk", N=4096/K=1536 编译静态;G<128、M_alloc<1M 且 %256==0 动态;
+  psum layout 必开;分组边界 start_g=align(end_{g-1}) 由调用者保证)。
+- 精度判据:沿用上游"小整数精确"口径——输入取 [-2,2] 整数使 BF16/FP8 与 FP32
+  累加完全精确,有效行区间 [start_g,end_g) 与 CPU 参考 **rtol=atol=0** 逐位一致;
+  输出 NaN 哨兵抓漏写;padding 输入行置零。
+- 用例:9 bf16(上游 parity、G=1 单组、组边界恰对齐、空组 M_g=0、混合间隙、
+  G=127 上界、N4096K1536 工作尺寸均匀/不均匀)+ FP32 输出 + 3 fp8(单位 scale、
+  间隙组、工作尺寸)+ UE8M0 非单位 2 幂 scale + int16 打包 scale 直通 +
+  契约拒绝(psum=False / M 非 256 倍数 / layout 非 int32);
+  6 perf 点(bf16/fp8 × m8k/m32k g8、fp8 m1024 g1、m64k g64 需 `MGEMM_LARGE=1`)。
+- 对标:需求单写的 "ops-transformer compressor grad" 与本算子语义无关(疑笔误),
+  baseline 按分组 matmul 家族(m_grouped_matmul/mc2 等)探测,dump 全部候选
+  schema;确认目标后用 `MGEMM_OPS_OP=` 指定或回传 schema 我来适配。
 
 ## 混合部署验证说明(mixed_triton_tilelang)
 
