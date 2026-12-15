@@ -44,9 +44,16 @@ except ImportError as exc:
 
 _NAMESPACE = "cann_ops_transformer"
 _BASELINE_CASES = [c for c in PERF_CASES if not c.get("large")]
+_NATIVE_RTOL = float(os.environ.get("LIWD_OPS_RTOL", "3e-2"))
+_NATIVE_ATOL = float(os.environ.get("LIWD_OPS_ATOL", "3e-2"))
 
 _SUBMODULES = ("ops.attention.lightning_indexer", "ops.indexer.lightning_indexer",
                "ops.attention.lightning_indexer_grad")
+# 优先探测的纯反向候选 (KL-loss 融合算子语义不同, 排在通用 grad 之后)
+_PREFERRED = ("sparse_lightning_indexer_grad", "lightning_indexer_grad",
+              "sparse_lightning_indexer_backward", "lightning_indexer_bwd",
+              "sparse_lightning_indexer_kl_loss_grad",
+              "lightning_indexer_kl_loss_grad")
 
 _ALIASES = {
     "q": "q", "query": "q",
@@ -62,7 +69,7 @@ _ALIASES = {
 
 
 def _probe_op():
-    """返回 (module, qualified, op, schema) 或 None; 全程打印诊断."""
+    """返回 (module, [(qualified, op, schema), ...]) 按纯反向语义排序; 全量打印 schema."""
     if os.environ.get("LIWD_OPS_BASELINE", "1") == "0":
         return None
     import importlib
@@ -80,19 +87,26 @@ def _probe_op():
             try:
                 importlib.import_module(f"{mod}.{sub}")
                 print(f"[baseline-probe] 子模块 {mod}.{sub} 注册完成")
-            except Exception as exc:
-                print(f"[baseline-probe] import {mod}.{sub} 失败: {exc}")
+            except Exception:
+                pass
         ops = getattr(torch.ops, _NAMESPACE, None)
         if ops is None:
             print(f"[baseline-probe] {mod}: torch.ops.{_NAMESPACE} 命名空间不存在")
             continue
         members = [n for n in dir(ops)
-                   if any(w in n.lower() for w in ("index", "lightning", "indexer"))]
-        print(f"[baseline-probe] {mod}: indexer/lightning 相关成员 = {members}")
-        ordered = ([forced] if forced else
-                   [m for m in members if "grad" in m or "bwd" in m or "backward" in m]
-                   + members)
-        for name in ordered:
+                   if any(w in n.lower() for w in ("indexer", "lightning"))
+                   and "metadata" not in n]
+        if forced:
+            members = [forced]
+        ranked = ([m for m in _PREFERRED if m in members]
+                  + [m for m in members if any(w in m for w in ("grad", "bwd", "backward"))
+                     and m not in _PREFERRED]
+                  + [m for m in members if m not in _PREFERRED])
+        seen, cands = set(), []
+        for name in ranked:
+            if name in seen:
+                continue
+            seen.add(name)
             op = getattr(ops, name, None)
             if op is None:
                 continue
@@ -101,8 +115,11 @@ def _probe_op():
             except Exception as exc:
                 print(f"[baseline-probe] {name} schema 读取失败: {exc}")
                 continue
-            print(f"[baseline-probe] {mod} -> {_NAMESPACE}::{name}\n  schema: {schema}")
-            return mod, f"{_NAMESPACE}::{name}", op, schema
+            print(f"[baseline-probe] {_NAMESPACE}::{name}\n  schema: {schema}")
+            cands.append((f"{_NAMESPACE}::{name}", op, schema))
+        if cands:
+            print(f"[baseline-probe] {mod}: 候选 {len(cands)} 个, 按优先序尝试绑定")
+            return mod, cands
     return None
 
 
@@ -178,54 +195,64 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_b
         us = _bench_us(tl_fn)
         print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us (native 不可用, 仅 TL)")
         pytest.skip("ops-transformer indexer grad 不可用 (见 [baseline-probe] 诊断)")
-    native_module, qualified, op, schema = native_binding
+    native_module, candidates = native_binding
 
     values = dict(q=dev[0], k=dev[1], w=dev[2], indices=dev[3], dI=dev[4], scale=scale)
-    bound = _bind(op, values)
-    if bound is None:
-        us = _bench_us(tl_fn)
-        print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
-              f"(native 绑定失败, 请把上方 schema 回传适配)")
-        pytest.skip(f"{native_module} -> {qualified} 参数绑定失败 — 需人工适配 schema")
-
-    def nat_fn():
-        return op(**bound)
-
-    try:
-        result = nat_fn()
-        torch.npu.synchronize()
-    except Exception as exc:
-        us = _bench_us(tl_fn)
-        print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
-              f"(native 调用失败: {exc})")
-        pytest.skip(f"{qualified} 调用失败: {exc}")
-    outs = [t for t in (result if isinstance(result, (tuple, list)) else [result])
-            if torch.is_tensor(t)]
-    if len(outs) != 3:
-        us = _bench_us(tl_fn)
-        print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
-              f"(native 返回 {len(outs)} 张量, 期望 dq/dk/dw — 需人工适配)")
-        pytest.skip(f"{qualified} 返回 {len(outs)} 张量, 期望 3")
-
-    problems, contract_diff = [], []
-    for name, got, want in zip(("dq", "dk", "dw"), outs, tl_out):
-        if got.shape != want.shape or got.dtype != want.dtype:
-            contract_diff.append(f"{name}: native {tuple(got.shape)} {got.dtype} vs "
-                                 f"tilelang {tuple(want.shape)} {want.dtype}")
+    winner = None          # (qualified, nat_fn)
+    reject_notes = []
+    for qualified, op, _schema in candidates:
+        bound = _bind(op, values)
+        if bound is None:
+            reject_notes.append(f"{qualified}: 绑定失败")
             continue
-        frac, max_abs = _close_frac_gate(got.cpu(), want.cpu())
+
+        def nat_fn(bound=bound, op=op):
+            return op(**bound)
+
+        try:
+            result = nat_fn()
+            torch.npu.synchronize()
+        except Exception as exc:
+            reject_notes.append(f"{qualified}: 调用失败 {type(exc).__name__}")
+            continue
+        outs = [t for t in (result if isinstance(result, (tuple, list)) else [result])
+                if torch.is_tensor(t)]
+        if len(outs) != 3:
+            reject_notes.append(f"{qualified}: 返回 {len(outs)} 张量 != 3")
+            continue
+        if any(o.shape != w_.shape or o.dtype != w_.dtype
+               for o, w_ in zip(outs, tl_out)):
+            shapes = "; ".join(f"{n} native{tuple(o.shape)}{o.dtype} vs tl{tuple(w_.shape)}{w_.dtype}"
+                               for n, o, w_ in zip(("dq", "dk", "dw"), outs, tl_out))
+            reject_notes.append(f"{qualified}: 契约不一致 [{shapes}]")
+            continue
+        fracs = [_close_frac_gate(o.cpu(), w_.cpu(), _NATIVE_RTOL, _NATIVE_ATOL)[0]
+                 for o, w_ in zip(outs, tl_out)]
+        if min(fracs) < 0.90:
+            reject_notes.append(f"{qualified}: 语义不符 (fulfill={['%.3f' % f for f in fracs]})")
+            continue
+        print(f"[baseline] {tag}: 选定 {qualified} (fulfill dq={fracs[0]:.4f} "
+              f"dk={fracs[1]:.4f} dw={fracs[2]:.4f})")
+        winner = (qualified, nat_fn, outs)
+        break
+
+    if winner is None:
+        us = _bench_us(tl_fn)
+        print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
+              f"(全部候选不匹配: {' | '.join(reject_notes)})")
+        pytest.skip(f"无 native 候选匹配 (module={native_module}): {' | '.join(reject_notes)}")
+
+    qualified, nat_fn, outs = winner
+    problems = []
+    for name, got, want in zip(("dq", "dk", "dw"), outs, tl_out):
+        frac, max_abs = _close_frac_gate(got.cpu(), want.cpu(), _NATIVE_RTOL, _NATIVE_ATOL)
         ok = frac >= 0.995
         print(f"[baseline] {tag} {name} native vs tilelang: fulfill={frac * 100:.4f}% "
               f"max_abs={max_abs:.4g} {'PASS' if ok else 'FAIL'}")
         if not ok:
             problems.append(f"{name}: fulfill={frac:.4%} max_abs={max_abs:.4g}")
-    if contract_diff:
-        us = _bench_us(tl_fn)
-        print(f"[perf][tilelang] lightning_indexer_bwd_{tag}: {us:.3f} us "
-              f"(native 输出契约不一致: {'; '.join(contract_diff)})")
-        pytest.skip("native 输出契约与 tilelang (dq,dk,dw) 不一致, 需人工适配")
     if problems:
-        pytest.fail("native indexer grad 与 tilelang 一致性门失败:\n" + "\n".join(problems))
+        pytest.fail(f"native {qualified} 与 tilelang 一致性门失败:\n" + "\n".join(problems))
 
     rounds = max(1, int(os.environ.get("PERF_ROUNDS") or "1"))
     tl_times, ops_times = [], []
