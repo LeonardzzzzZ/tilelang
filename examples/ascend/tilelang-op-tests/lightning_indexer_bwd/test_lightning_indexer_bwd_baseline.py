@@ -178,6 +178,7 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_a
         metadata = meta_op(STATIC_H, 1, STATIC_D,
                            batch_size=B, max_seqlen_q=S_q, max_seqlen_k=S_k,
                            topk=STATIC_K, **common_kwargs)
+        torch.npu.synchronize()  # 强制归属: metadata kernel 失败在此暴露, 不回显到后续 launch
     except Exception as exc:
         q = q.to("npu"); k = k.to("npu"); w = w.to("npu"); idx = idx.to("npu")
         tl_fn = lambda: lightning_indexer_sparse_bwd(  # noqa: E731
@@ -276,6 +277,7 @@ def test_lightning_indexer_bwd_perf_vs_ops_transformer(cfg, npu_device, native_a
           f"(仅主算子, metadata 已预生成不计入)")
     print(f"[perf][compare] lightning_indexer_bwd_{tag}: ops/tilelang = {ratio:.2f}x ({verdict})")
 
+    torch.npu.synchronize()
     torch.npu.empty_cache()
     assert tl > 0 and ops > 0
     if os.environ.get("PERF_ASSERT_FASTER") == "1":
