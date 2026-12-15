@@ -49,6 +49,12 @@ except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 
 _BASELINE_CASES = [c for c in PERF_CASES if not c.get("large")]
+# 暂时移除 b1-q16k-k16k-causal: native aclnnSparseLightningIndexerKLLossGrad 在该
+# 场景设备端崩溃 (507015, 已验证 metadata 正常、失败钉死在 native 主算子同步点),
+# 且粘性地毒化整进程流。待算子方修复/根因定位后再放回。
+# 该 shape 仍在主测试 perf 表中, tilelang 侧数字不受影响。
+_EXCLUDED_LABELS = {"b1-q16k-k16k-causal"}
+_BASELINE_CASES = [c for c in _BASELINE_CASES if c["label"] not in _EXCLUDED_LABELS]
 _NATIVE_RTOL = float(os.environ.get("LIWD_OPS_RTOL", "3e-2"))
 _NATIVE_ATOL = float(os.environ.get("LIWD_OPS_ATOL", "3e-2"))
 _NATIVE_FAULT: list = []   # 进程内熔断: native 设备错误是粘性的, 触发后本进程设备不可用
