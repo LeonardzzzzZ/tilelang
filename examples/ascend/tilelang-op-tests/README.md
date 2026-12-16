@@ -95,8 +95,9 @@ tilelang-op-tests/
 │   ├── test_lightning_indexer_bwd.py          # 集成 pytest: 精度/边界/累加/动态复用 + 8 perf 点
 │   └── test_lightning_indexer_bwd_baseline.py # 性能对标 ops-transformer indexer grad (探测式)
 ├── mgroupgemm/             # M-GroupGemm (deepgemm 分组矩阵乘) 算子
-│   ├── deepgemm/           # 上游整包逐字 (api/config/epilogue/kernels + _heuristics.pyx,
-│   │                       #   相对导入原生保持, tile-ai/tilelang main d6ae2bc)
+│   ├── deepgemm/           # 上游整包 (api/config/epilogue/kernels + _heuristics.pyx,
+│   │                       #   相对导入原生保持, tile-ai/tilelang main d6ae2bc
+│   │                       #   + yangsichan/tilelang-asc PR#48 优化同步)
 │   ├── build_heuristics.py # tilelang_deepgemm_heuristics 本地构建兜底 (cythonize)
 │   ├── test_mgroupgemm.py          # 集成 pytest: bf16/fp8 精度(精确门)+ 边界 + 6 perf 点
 │   └── test_mgroupgemm_baseline.py # 性能对标 ops-transformer 分组 matmul (探测式)
@@ -812,6 +813,17 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
   (commit d6ae2bc),整包逐字复制为 `deepgemm/` 子包——上游自带相对导入,无需平铺;
   Cython 启发式模块 `tilelang_deepgemm_heuristics` 随 tilelang-asc 原生库分发,
   缺失时用 `mgroupgemm/build_heuristics.py` 本地 cythonize 构建。
+- **2026-12-16 同步 [tilelang-asc PR #48](https://github.com/yangsichan/tilelang-asc/pull/48)**
+  (FP8 m-grouped 优化,api/config/compute/epilogue/fp8_gemm + 新增 kernels/grouped_sf.py):
+  (1) 联合 SF 打包 kernel `build_grouped_sf`(单 AIV grid 同时打包 SFA+SFB,按 psum 边界
+  清零 A padding 行,UE8M0 设备断言);(2) `use_grouped_fp8_schedule` fast-path
+  (仅 `num_cores==28`、N=4096/K=1536、FP8→BF16 identity、无累加的 950PR 对齐输入):
+  block 256×256×256、direct_store 直写 BF16、`adaptive_n` 尾波双核分裂
+  (full_waves<5 且 tail≤14 时相邻两核各算半个 `MAD_N`);(3) `_prepare_scales`
+  快速路径直接产出 (pairs,m)/(g,pairs,n) int16 布局;(4) FP8 kernel 的 SF chunk
+  循环显式化 + l1_sf 注解由 write_counter 改普通版本化(影响所有 fp8 gemm 通用路径)。
+  回归验证:本仓库现有 fp8 精度用例(非 28 核/非 4096×1536/非 fp32 scale 自动回退
+  generic 启发式路径;28 核 4096×1536 fp32 单位/2 幂 scale 走 fast-path)。
 - 被测入口:`m_grouped_bf16_gemm_nt_contiguous` / `m_grouped_fp8_gemm_nt_contiguous`
   (compiled_dims="nk", N=4096/K=1536 编译静态;G<128、M_alloc<1M 且 %256==0 动态;
   psum layout 必开;分组边界 start_g=align(end_{g-1}) 由调用者保证)。
