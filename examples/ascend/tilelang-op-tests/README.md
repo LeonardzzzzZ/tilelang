@@ -824,6 +824,15 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
   循环显式化 + l1_sf 注解由 write_counter 改普通版本化(影响所有 fp8 gemm 通用路径)。
   回归验证:本仓库现有 fp8 精度用例(非 28 核/非 4096×1536/非 fp32 scale 自动回退
   generic 启发式路径;28 核 4096×1536 fp32 单位/2 幂 scale 走 fast-path)。
+- PR#48 测试点整合(原 GitCode PR #1 的 `test_fp8_schedule.py` 并入主测试):
+  ① `test_fp8_dynamic_m_and_groups_reuse_kernels`:12 种 M/G 布局(含空组前置/
+  432 行分裂/满波边界/2 轮 scale tile)断言 `build_fp8_gemm` 与 `build_grouped_sf`
+  均只编译一次、返回同一 kernel 对象;② `test_fp8_grouped_sf_trailing_padding`:
+  直接校验 packed int16 行(0x7F7F/末组后整段 padding/NaN padding 行);
+  ③ `test_fp8_fastpath_exact_oracle[4]`:fp8-m1024/m8k/m32k-g8 与 fp8-scale-reuse
+  (K=8704 走 generic)的 exact oracle(rtol=atol=0)、原地改 ends 的 split↔wide 切换、
+  非均匀 2^k scale、NaN padding scale。性能门不另设——3 个 fp8 点已在
+  `test_mgroupgemm_baseline.py`(`PERF_ASSERT_FASTER=1` 即要求 tilelang 中位优于 native)。
 - 被测入口:`m_grouped_bf16_gemm_nt_contiguous` / `m_grouped_fp8_gemm_nt_contiguous`
   (compiled_dims="nk", N=4096/K=1536 编译静态;G<128、M_alloc<1M 且 %256==0 动态;
   psum layout 必开;分组边界 start_g=align(end_{g-1}) 由调用者保证)。

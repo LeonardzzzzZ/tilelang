@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-12-15 11:56:26
-# 用例总数: 616
+# 生成时间: 2026-12-16 16:14:41
+# 用例总数: 622
 #   compressor_bwd/test_compressor_bwd.py: 40
 #   compressor_bwd/test_compressor_bwd_baseline.py: 8
 #   compressor_fwd/test_compressor_fwd.py: 34
@@ -21,7 +21,7 @@
 #   lightning_indexer_bwd/test_lightning_indexer_bwd_baseline.py: 4
 #   m3_sparse_gqa/test_m3_sparse_gqa.py: 39
 #   m3_sparse_gqa/test_m3_sparse_gqa_baseline.py: 7
-#   mgroupgemm/test_mgroupgemm.py: 23
+#   mgroupgemm/test_mgroupgemm.py: 29
 #   mgroupgemm/test_mgroupgemm_baseline.py: 6
 #   mha/test_mha.py: 30
 #   mha/test_mha_baseline.py: 8
@@ -432,6 +432,12 @@ mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_perf[mgg_fp8-m8k-g8]
 mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_perf[mgg_fp8-m32k-g8]
 mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_perf[mgg_bf16-m64k-g64]
 mgroupgemm/test_mgroupgemm.py::test_mgroupgemm_perf[mgg_fp8-m1024-g1]
+mgroupgemm/test_mgroupgemm.py::test_fp8_dynamic_m_and_groups_reuse_kernels
+mgroupgemm/test_mgroupgemm.py::test_fp8_grouped_sf_trailing_padding
+mgroupgemm/test_mgroupgemm.py::test_fp8_fastpath_exact_oracle[fp8-m1024-g1]
+mgroupgemm/test_mgroupgemm.py::test_fp8_fastpath_exact_oracle[fp8-m8k-g8]
+mgroupgemm/test_mgroupgemm.py::test_fp8_fastpath_exact_oracle[fp8-m32k-g8]
+mgroupgemm/test_mgroupgemm.py::test_fp8_fastpath_exact_oracle[fp8-scale-reuse]
 mgroupgemm/test_mgroupgemm_baseline.py::test_mgroupgemm_perf_vs_grouped_matmul[mgbl_bf16-m8k-g8]
 mgroupgemm/test_mgroupgemm_baseline.py::test_mgroupgemm_perf_vs_grouped_matmul[mgbl_bf16-m32k-g8]
 mgroupgemm/test_mgroupgemm_baseline.py::test_mgroupgemm_perf_vs_grouped_matmul[mgbl_fp8-m8k-g8]

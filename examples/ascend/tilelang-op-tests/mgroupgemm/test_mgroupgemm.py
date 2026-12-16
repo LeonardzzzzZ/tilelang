@@ -47,7 +47,7 @@ try:
     import tilelang  # noqa: F401
     from tilelang.profiler import do_bench
     import tilelang_deepgemm_heuristics  # noqa: F401
-    from deepgemm import (m_grouped_bf16_gemm_nt_contiguous,
+    from deepgemm import (api as dg_api, m_grouped_bf16_gemm_nt_contiguous,
                           m_grouped_fp8_gemm_nt_contiguous)
     from deepgemm.kernels.common import MK_ALIGNMENT
 except ImportError as exc:
@@ -366,3 +366,133 @@ def test_mgroupgemm_perf(cfg, npu_device):
     del a, b, d
     torch.npu.empty_cache()
     assert us > 0
+
+
+# ---------------------------------------------------------------------------
+# 6. FP8 m-grouped fast-path / grouped_sf 专项 (tilelang-asc PR#48 测试点整合)
+#    仅 28 AIC (950PR) 启用 fast path; 其余 SKU 自带 fallback 到启发式路径.
+# ---------------------------------------------------------------------------
+
+def _require_28_cores():
+    try:
+        cores = int(torch.npu.get_device_properties(
+            torch.npu.current_device()).cube_core_num)
+    except Exception:
+        cores = 0
+    if cores != 28:
+        pytest.skip(f"PR#48 fast-path 需要 28 AIC (950PR), 当前 {cores}")
+
+
+_FP8_SCHEDULE_CASES = {c["label"]: c for c in PERF_CASES}
+# generic 256x256 调度: 搬两个满 4096 宽 SF chunk, 末 512 K 复用第一个 L1 槽
+_FP8_SCHEDULE_CASES["fp8-scale-reuse"] = dict(
+    label="fp8-scale-reuse", ends=[256], N=256, K=8704, fp8=True)
+
+
+def test_fp8_dynamic_m_and_groups_reuse_kernels(npu_device, monkeypatch):
+    """变 M / 变 G (含跨 tile 宽度) 必须复用同一 GEMM kernel 与 SF 打包 kernel."""
+    _require_28_cores()
+
+    def observe(name):
+        build = getattr(dg_api, name)
+        kernels = []
+
+        def tracked(*args, **kwargs):
+            kernel = build(*args, **kwargs)
+            kernels.append(kernel)
+            return kernel
+
+        monkeypatch.setattr(dg_api, name, tracked)
+        return kernels
+
+    gemms = observe("build_fp8_gemm")
+    packers = observe("build_grouped_sf")
+    layouts = (
+        [256],
+        [0] * 7 + [256],                                     # 空组前置
+        [256 * i for i in range(1, 9)],
+        [17, 256, 509],                                      # 4 tiles 由 8 核分半
+        [1024],
+        [129, 256, 1024],
+        [512, 1024],
+        [1024, 1281, 1536],                                  # 12 个 split tile + 尾空组
+        [1792],                                              # 恰好 4 个满波
+        [2304],                                              # 5 满波后小尾巴保持 wide
+        [3072],                                              # 恰好 56 个 scale tile
+        [3328],                                              # 58 tile → 2 AIV 二次迭代
+    )
+    for ends in layouts:
+        built = _build_grouped(dict(ends=ends, N=N_DEF, K=K_DEF), fp8=True)
+        _run_and_check(built, npu_device)
+    for kernels in (gemms, packers):
+        assert len(kernels) == len(layouts), (len(kernels), len(layouts))
+        assert all(kernel is kernels[0] for kernel in kernels)
+    print("[reuse] fp8 dynamic M/G 共享同一 GEMM/SF kernel PASS")
+
+
+def test_fp8_grouped_sf_trailing_padding(npu_device):
+    """grouped_sf 打包行级单测: 末组后整段 padding / NaN padding 行 / 0x7F7F 单位对."""
+    _require_28_cores()
+    pack = dg_api.build_grouped_sf(4096, 48, 56)
+    for ends in ([129], [0, 17, 256, 385, 512]):
+        bounds, aligned = _group_bounds(ends)
+        m = aligned + 256
+        a = torch.full((m, 48), float("nan"))
+        expected = torch.zeros((24, m), dtype=torch.int16)
+        for start, end in bounds:
+            a[start:end] = 1.0
+            expected[:, start:end] = 0x7F7F  # 两个 UE8M0 单位 scale
+        b = torch.ones((len(ends), 4096, 48), device=npu_device)
+        sa = torch.full_like(expected, -1, device=npu_device)
+        sb = torch.empty((len(ends), 24, 4096), dtype=torch.int16, device=npu_device)
+        pack(a.to(npu_device), b,
+             torch.tensor(ends, dtype=torch.int32, device=npu_device), sa, sb)
+        torch.testing.assert_close(sa.cpu(), expected, rtol=0, atol=0)
+    print("[pack] fp8 grouped_sf trailing padding/NaN rows PASS")
+
+
+@pytest.mark.parametrize("label,ragged", [
+    ("fp8-m1024-g1", [789]),
+    ("fp8-m8k-g8", [17, 256, 1535, 3050, 4096, 5090, 6160, 8192]),
+    ("fp8-m32k-g8", [4017, 8192, 12163, 16384, 20480, 24553, 28672, 32761]),
+    ("fp8-scale-reuse", [199]),
+], ids=["fp8-m1024-g1", "fp8-m8k-g8", "fp8-m32k-g8", "fp8-scale-reuse"])
+def test_fp8_fastpath_exact_oracle(label, ragged, npu_device):
+    """精确 oracle: 单位 scale 逐位门 + 原地改 ends/scales + 非均匀 2^k scale + NaN padding."""
+    case = _build_grouped(_FP8_SCHEDULE_CASES[label], fp8=True)
+    a, b, sa, sb, ends = (case[k].to(npu_device)
+                          for k in ("a", "b", "sfa", "sfb", "layout"))
+    d = torch.empty_like(case["expected"], device=npu_device, dtype=torch.bfloat16)
+
+    def run():
+        d.fill_(float("nan"))
+        m_grouped_fp8_gemm_nt_contiguous((a, sa), (b, sb), d, ends)
+        return d.cpu().float()
+
+    torch.testing.assert_close(run(), case["expected"], rtol=0, atol=0)
+    if label == "fp8-m1024-g1":
+        # 固定分配与 JIT 入口, 只把末波从 split 改 wide: 仅前 768 行被调度
+        ends.fill_(768)
+        torch.testing.assert_close(run()[:768], case["expected"][:768], rtol=0, atol=0)
+    bounds, m = _group_bounds(ragged)
+    assert m == case["m_alloc"]
+    rng = torch.Generator().manual_seed(23)
+    # 所有乘积为 1/16 的倍数, FP32 累加小整数精确
+    fa, fb = [2.0 ** torch.randint(-2, 1, s.shape, generator=rng).float()
+              for s in (sa, sb)]
+    valid = torch.zeros(m, dtype=torch.bool)
+    for start, end in bounds:
+        valid[start:end] = True
+    fa[~valid] = float("nan")  # padding 必须在 UE8M0 校验前被忽略
+    sa.copy_(fa)
+    sb.copy_(fb)
+    ends.copy_(torch.tensor(ragged, dtype=torch.int32))
+    actual = run()
+    for g, (start, end) in enumerate(bounds):
+        if start == end:
+            continue
+        x = case["a"][start:end].float() * fa[start:end].repeat_interleave(32, dim=-1)
+        w = case["b"][g].float() * fb[g].repeat_interleave(32, dim=-1)
+        expected = (x @ w.T).bfloat16().float()
+        torch.testing.assert_close(actual[start:end], expected, rtol=0, atol=0)
+    print(f"[oracle] {label} 单位/非均匀 scale + 变更 psum 精确门 PASS")
