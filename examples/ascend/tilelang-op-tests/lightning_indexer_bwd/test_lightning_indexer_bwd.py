@@ -25,7 +25,9 @@
     pytest lightning_indexer_bwd/test_lightning_indexer_bwd.py -v -s
     pytest lightning_indexer_bwd/test_lightning_indexer_bwd.py -v -k "not perf"
     LIBWD_LARGE=1 pytest lightning_indexer_bwd/test_lightning_indexer_bwd.py -v -s
+        # 仅控制大 shape 精度用例 (CPU 参考较慢)
     LIBWD_COMPILE_AUDIT=1 pytest lightning_indexer_bwd/test_lightning_indexer_bwd.py -v -s
+    # 8 个 perf 点 (含 64k/1M/batch128 规格上界) 默认全部运行, 不再受环境变量控制。
 """
 
 import math
@@ -488,8 +490,6 @@ def _rounds_us(fn):
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=[_case_id(c) for c in PERF_CASES])
 def test_lightning_indexer_bwd_perf(cfg, npu_device):
     validate_case_cfg(cfg)
-    if cfg.get("large") and not _IS_LARGE:
-        pytest.skip("设置 LIBWD_LARGE=1 启用规格上界性能用例")
     scale = 1.0 / math.sqrt(STATIC_D)
     q, k, w, idx, dI = _make_inputs(cfg)
     q_n, k_n, w_n = q.to("npu"), k.to("npu"), w.to("npu")

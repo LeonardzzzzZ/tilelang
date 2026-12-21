@@ -27,6 +27,8 @@
     pytest compressor_bwd/test_compressor_bwd.py -v -s
     pytest compressor_bwd/test_compressor_bwd.py -v -k "not perf"
     COMPRESSOR_BWD_LARGE=1 pytest compressor_bwd/test_compressor_bwd.py -v -s
+        # 仅控制大 T 精度用例 (CPU golden 较慢)
+    # 9 个 perf 点 (含 t32768/t131072) 默认全部运行, 不再受环境变量控制。
 """
 
 import os
@@ -407,8 +409,6 @@ PERF_CASES = [c for c in BWD_CASES if c.get("perf")]
 def test_compressor_bwd_perf(cfg, npu_device):
     validate_case_cfg(cfg)
     dtype = cfg.get("dtype", torch.bfloat16)
-    if cfg.get("large") and not _IS_LARGE:
-        pytest.skip("设置 COMPRESSOR_BWD_LARGE=1 启用 T>=32768 性能用例")
     lengths = cfg.get("lengths")
     seg = lengths if lengths is not None else [cfg["seq"]] * cfg["batch"]
     T, N = sum(seg), len(seg)

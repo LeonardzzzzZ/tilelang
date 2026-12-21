@@ -28,7 +28,9 @@
 运行方式
     pytest mgroupgemm/test_mgroupgemm.py -v -s
     pytest mgroupgemm/test_mgroupgemm.py -v -k "not perf"
-    MGEMM_LARGE=1 pytest mgroupgemm/test_mgroupgemm.py -v -s
+    # 6 个 perf 点 (含 m64k-g64 大规模) 默认全部运行, 无环境变量门控;
+    # MGEMM_LARGE=1 仅用于 baseline 的 m64k 对标点 (test_mgroupgemm_baseline.py)。
+    MGEMM_LARGE=1 pytest mgroupgemm/test_mgroupgemm_baseline.py -v -s
 """
 
 import os
@@ -59,7 +61,6 @@ ALN = MK_ALIGNMENT          # 256
 G_MAX, M_MAX = 128, 1048576
 PERF_WARMUP = 10
 PERF_REPEAT = 50
-_IS_LARGE = os.environ.get("MGEMM_LARGE") == "1"
 
 
 # ---------------------------------------------------------------------------
@@ -333,8 +334,6 @@ def _rounds_us(fn):
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=[_case_id(c) for c in PERF_CASES])
 def test_mgroupgemm_perf(cfg, npu_device):
     validate_case_cfg(cfg)
-    if cfg.get("large") and not _IS_LARGE:
-        pytest.skip("设置 MGEMM_LARGE=1 启用大规模性能用例")
     built = _build_grouped(cfg, fp8=cfg.get("fp8", False))
     m_alloc, N, K = built["m_alloc"], built["N"], built["K"]
     a = built["a"].to(npu_device)

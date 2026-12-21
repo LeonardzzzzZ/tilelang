@@ -29,7 +29,7 @@
 运行方式
     pytest m3_sparse_gqa/test_m3_sparse_gqa.py -v -s
     pytest m3_sparse_gqa/test_m3_sparse_gqa.py -v -k "not perf"
-    M3GQA_LARGE=1 pytest m3_sparse_gqa/test_m3_sparse_gqa.py -v -s   # 规格上界 perf
+    # 16 个 perf 点 (含 total_q/pages/batch 规格上界) 默认全部运行, 无环境变量门控。
 """
 
 import os
@@ -67,7 +67,6 @@ LAYOUTS = ("NHD", "HND")
 
 PERF_WARMUP = 10
 PERF_REPEAT = 50
-_IS_LARGE = os.environ.get("M3GQA_LARGE") == "1"
 _IS_EDGE = os.environ.get("M3GQA_CHECK_ALL") != "0"   # 默认对小 case 全量核行
 
 
@@ -154,10 +153,10 @@ M3_CASES = [
          kvls=[2048] * 4, topk=64, dtype="bfloat16", layout="NHD", perf=True),
     dict(label="B8-Q8192-KV16384-T16-bfloat16-NHD", queries=[8192] * 8,
          kvls=[16384] * 8, topk=16, dtype="bfloat16", layout="NHD",
-         perf=True, large=True),                    # total_q/pages 规格上界
+         perf=True),                                # total_q/pages 规格上界 (默认运行)
     dict(label="B64-Q1024-KV1024-T16-bfloat16-NHD", queries=[1024] * 64,
          kvls=[1024] * 64, topk=16, dtype="bfloat16", layout="NHD",
-         perf=True, large=True),                    # batch 上界, total_q 64k
+         perf=True),                                # batch 上界, total_q 64k (默认运行)
 ]
 
 
@@ -356,8 +355,6 @@ PERF_CASES = [c for c in M3_CASES if c.get("perf")]
 @pytest.mark.parametrize("cfg", PERF_CASES, ids=[_case_id(c) for c in PERF_CASES])
 def test_m3_sparse_gqa_perf(cfg, npu_device):
     validate_case_cfg(cfg)
-    if cfg.get("large") and not _IS_LARGE:
-        pytest.skip("设置 M3GQA_LARGE=1 启用规格上界性能用例")
     inputs = _inputs_for(cfg, 17)
     max_q = max(cfg["queries"])
     on_device = board_tensors(inputs, layout=cfg["layout"])

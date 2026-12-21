@@ -275,10 +275,10 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 | RMSNorm | —(仅全局) | —(仅全局) | `RMSNORM_ATB_BASELINE=0` | ops 侧入口探测式(atb/ascend_transformer_boost/torch_npu),未适配时输出诊断并 skip |
 | Lightning Indexer | —(仅全局) | —(仅全局) | `INDEXER_ATB_BASELINE=0` | `INDEXER_ACL_LIB`(libopapi_transformer.so 路径)、`INDEXER_BENCH_BACKEND` |
 | Compressor fwd | —(仅全局) | —(仅全局) | `COMPRESSOR_FWD_NATIVE=0` | `COMPRESSOR_FWD_NATIVE_MODULE`/`COMPRESSOR_FWD_NATIVE_OP`(wheel 模块/op 名)、`COMPRESSOR_FWD_BENCH_BACKEND`、`COMPRESSOR_LARGE=1`(大 T 精度) |
-| Compressor bwd | —(仅全局) | —(仅全局) | `COMPRESSOR_BWD_NATIVE=0` | `COMPRESSOR_BWD_NATIVE_MODULE`/`COMPRESSOR_BWD_NATIVE_OP`、`COMPRESSOR_BWD_BENCH_BACKEND`、`COMPRESSOR_BWD_LARGE=1`(大 T 用例) |
-| M3 Sparse GQA(对标) | —(仅全局) | —(仅全局) | `M3GQA_OPS_BASELINE=0` | `M3GQA_OPS_INNER_PRECISE`(native 精度档,默认4)、`M3GQA_BENCH_BACKEND`、`M3GQA_LARGE=1`(4k/8k 大场景) |
-| Lightning Indexer bwd | —(仅全局) | —(仅全局) | `LIWD_OPS_BASELINE=0` | `LIWD_OPS_RTOL`/`LIWD_OPS_ATOL`(数值门覆盖)、`LIBWD_BENCH_BACKEND`、`LIBWD_LARGE=1`(64k/1M 上界)、`LIBWD_COMPILE_AUDIT=1`(离线 CCE 审计) |
-| M-GroupGemm | —(仅全局) | —(仅全局) | `MGEMM_OPS_BASELINE=0` | `MGEMM_OPS_MODULE`/`MGEMM_OPS_OP`(对标算子覆盖)、`MGEMM_BENCH_BACKEND`、`MGEMM_LARGE=1`(m64k 大 perf) |
+| Compressor bwd | —(仅全局) | —(仅全局) | `COMPRESSOR_BWD_NATIVE=0` | `COMPRESSOR_BWD_NATIVE_MODULE`/`COMPRESSOR_BWD_NATIVE_OP`、`COMPRESSOR_BWD_BENCH_BACKEND`、`COMPRESSOR_BWD_LARGE=1`(仅大 T 精度用例; perf t32768/t131072 默认运行) |
+| M3 Sparse GQA(对标) | —(仅全局) | —(仅全局) | `M3GQA_OPS_BASELINE=0` | `M3GQA_OPS_INNER_PRECISE`(native 精度档,默认4)、`M3GQA_BENCH_BACKEND`、`M3GQA_LARGE=1`(baseline 4k/8k 大场景; 主测试规格上界 perf 默认运行) |
+| Lightning Indexer bwd | —(仅全局) | —(仅全局) | `LIWD_OPS_BASELINE=0` | `LIWD_OPS_RTOL`/`LIWD_OPS_ATOL`(数值门覆盖)、`LIBWD_BENCH_BACKEND`、`LIBWD_LARGE=1`(仅大 shape 精度用例; perf 64k/1M/batch128 上界默认运行)、`LIBWD_COMPILE_AUDIT=1`(离线 CCE 审计) |
+| M-GroupGemm | —(仅全局) | —(仅全局) | `MGEMM_OPS_BASELINE=0` | `MGEMM_OPS_MODULE`/`MGEMM_OPS_OP`(对标算子覆盖)、`MGEMM_BENCH_BACKEND`、`MGEMM_LARGE=1`(仅 baseline m64k 大点; 主测试 m64k perf 默认运行) |
 
 其他:`MIXED_WORKER_TIMEOUT`(混合部署 worker 超时秒数,默认 900)。
 
@@ -754,8 +754,8 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
   参考 = FP32 backward_math + BF16 舍入对齐版 backward_rounded。
 - 用例:21 精度(Flash/Pro × C4A/C4Li/C128A × dense/packed/ragged/compact/
   seqused/start_pos/r2/r3/M=0/非 256 倍数 H) + FP32 d_cmp 精度保留 + 非法契约
-  拒绝 + CPU autograd 自检;9 perf 点(2 个需 LARGE);`COMPRESSOR_BWD_LARGE=1`
-  或沿用上游 `TILELANG_COMPRESSOR_LARGE_TESTS=1`。
+  拒绝 + CPU autograd 自检;9 perf 点(含 T=32768/T=131072 两个大点, **默认全部运行**);
+  `COMPRESSOR_BWD_LARGE=1`(或沿用上游 `TILELANG_COMPRESSOR_LARGE_TESTS=1`)仅控制大 T 精度用例。
 
 ## M3 Sparse GQA 算子说明(m3_sparse_gqa)
 
@@ -774,12 +774,12 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 - 用例:18 精度(dtype×layout 6 + ragged 边界 3 + 紧凑调度 2 + topK 3 + batch64/
   空请求/非对齐/长单请求/fp16-HND) + q4/q8 双调度一致 + 动态 cache miss→hit +
   FP8 双路径一致;16 perf 点(上游 14 spec 全镜像 + total_q/pages/batch 上界 2 个,
-  `M3GQA_LARGE=1`)。
+  **默认全部运行**, 不再受环境变量控制)。
 - 对标:AscendC `minimax_sparse_attention_split_kv`(experimental,需
   torch_ops_extension 编译安装)。场景由 opst golden `make_case` 统一生成
   (select_idx_decode 即 tilelang idx 格式,block_table/k2q CSR/seq/prefix 一份数据
   两侧消费),native O vs tilelang O 用 isclose(3e-2) 满足率 ≥99.5% 门;
-  `M3GQA_OPS_INNER_PRECISE` 切 native 精度档,`M3GQA_LARGE=1` 开 4k/8k 大场景。
+  `M3GQA_OPS_INNER_PRECISE` 切 native 精度档,`M3GQA_LARGE=1` 开 baseline 4k/8k 大场景。
 
 ## Lightning Indexer bwd 算子说明(lightning_indexer_bwd)
 
@@ -797,8 +797,8 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
   上下界) + 4 专项(defensive 欠满网格/NaN 隔离/OOB 哨兵、sink 热点+全负全零、
   accumulate_dk 跨层累加+原地缓冲更新、单编译动态复用+aux 路径一致) +
   CPU gradcheck/双参考等价 + 索引生成器不变量;8 perf 点(run.py 基准 shape
-  B1-Q32k-K16k 在内, 64k/1M 上界 `LIBWD_LARGE=1`);离线 CCE 审计
-  (`LIBWD_COMPILE_AUDIT=1`, 需 bisheng)。
+  B1-Q32k-K16k 在内, 64k/1M/batch128 上界**默认全部运行**;`LIBWD_LARGE=1` 仅控制
+  大 shape 精度用例);离线 CCE 审计(`LIBWD_COMPILE_AUDIT=1`, 需 bisheng)。
 - 对标:`sparse_lightning_indexer_kl_loss_grad`(官方 torchapi 文档适配)——KL 融合
   反向,不接收外部 dI(`dI=y·Σp−p` 由 `attn_softmax_l1_norm` 推导),必配
   `*_metadata` 预生成分核表;baseline 以 p=valid 均匀分布反推同一 dI 喂 tilelang,
@@ -843,7 +843,8 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
   G=127 上界、N4096K1536 工作尺寸均匀/不均匀)+ FP32 输出 + 3 fp8(单位 scale、
   间隙组、工作尺寸)+ UE8M0 非单位 2 幂 scale + int16 打包 scale 直通 +
   契约拒绝(psum=False / M 非 256 倍数 / layout 非 int32);
-  6 perf 点(bf16/fp8 × m8k/m32k g8、fp8 m1024 g1、m64k g64 需 `MGEMM_LARGE=1`)。
+  6 perf 点(bf16/fp8 × m8k/m32k g8、fp8 m1024 g1、m64k g64 **默认全部运行**;
+  `MGEMM_LARGE=1` 仅用于 baseline 的 m64k 大点对标)。
 - 对标:需求单写的 "ops-transformer compressor grad" 与本算子语义无关(疑笔误),
   baseline 按分组 matmul 家族(m_grouped_matmul/mc2 等)探测,dump 全部候选
   schema;确认目标后用 `MGEMM_OPS_OP=` 指定或回传 schema 我来适配。
