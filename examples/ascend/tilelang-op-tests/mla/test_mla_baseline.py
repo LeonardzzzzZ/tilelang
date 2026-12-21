@@ -68,8 +68,8 @@ try:
         dequantize_records,
         pack_fp8_pages,
     )
-    from prefill import flash_mla_sparse_fwd
-    from decode import flash_mla_with_kvcache, get_mla_metadata
+    from mla_prefill import flash_mla_sparse_fwd
+    from mla_decode import flash_mla_with_kvcache, get_mla_metadata
 except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 

@@ -7,10 +7,10 @@ import torch
 
 if __package__:
     from ._example_inputs import add_sink_options, load_sink, make_sink, make_topk_length
-    from .prefill import flash_mla_sparse_fwd
+    from .mla_prefill import flash_mla_sparse_fwd
 else:
     from _example_inputs import add_sink_options, load_sink, make_sink, make_topk_length
-    from prefill import flash_mla_sparse_fwd
+    from mla_prefill import flash_mla_sparse_fwd
 
 NUM_HEADS, NUM_KV_HEADS, HEAD_DIM = 64, 1, 512
 INDEX_TOPK = 512

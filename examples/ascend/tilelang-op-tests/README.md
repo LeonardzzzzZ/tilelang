@@ -32,8 +32,9 @@ tilelang-op-tests/
 │   ├── kda_prefill.py      # kernel 实现 (逐字复制自上游, ~1600 行, 无改动)
 │   └── test_kda.py         # 集成 pytest: kda_ref 参考 + 正确性 + varlen + 性能
 ├── mla/                    # MLA (Sparse Multi-head Latent Attention) 算子
-│   ├── prefill.py          # Prefill kernel (逐字复制, ~84KB)
-│   ├── decode.py           # Decode kernel (逐字复制, ~87KB)
+│   ├── mla_prefill.py      # Prefill kernel (原名 prefill.py, 逐字复制, ~84KB;
+│   │                       #   加 mla_ 前缀防与 lightning_indexer 同名模块阴影)
+│   ├── mla_decode.py       # Decode kernel (原名 decode.py, 逐字复制, ~87KB)
 │   ├── _example_inputs.py  # 共享输入工具 (sink/topk_length)
 │   ├── example_prefill.py  # Prefill 输入/参考/校验
 │   ├── example_decode.py   # Decode 输入/参考/校验 (FP8/FP4 cache)
@@ -473,7 +474,9 @@ PERF_ASSERT_FASTER=1 PERF_ROUNDS=3 pytest mha/test_mha_baseline.py -v -s
 ## MLA 算子说明(mla)
 
 - kernel 来自 [HelloWorld07-7/tilelang-asc](https://github.com/HelloWorld07-7/tilelang-asc/tree/570722dbc588f2584ec632b6915cbc57132c69b4/examples/ascend/mla)
-  (commit 570722d),`prefill.py`(~84KB)+ `decode.py`(~87KB)逐字复制。
+  (commit 570722d),`mla_prefill.py`(原名 `prefill.py`, ~84KB)+ `mla_decode.py`
+  (原名 `decode.py`, ~87KB)逐字复制;加 `mla_` 前缀避免与 `lightning_indexer/`
+  同名模块在 `sys.modules` 中互相阴影(否则全量收集时后收集的 MLA 会被跳过)。
   `test_mla.py` 整合上游测试并增加用例表/性能用例。
 - **Prefill 泛化规格**(用户):H=64/kv_heads=1/head_dim=d_v=512(静态)、
   sm_scale=1/sqrt(512)(必传)、**Sq∈[1,64k]**、**Skv∈[2048,1M]**、index_topk=512

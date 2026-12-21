@@ -1,6 +1,6 @@
 # tilelang-op-tests 用例清单 (由 tools/generate_testcases.py 生成)
-# 生成时间: 2026-12-21 20:01:56
-# 用例总数: 627
+# 生成时间: 2026-12-21 20:23:35
+# 用例总数: 677
 #   compressor_bwd/test_compressor_bwd.py: 40
 #   compressor_bwd/test_compressor_bwd_baseline.py: 10
 #   compressor_fwd/test_compressor_fwd.py: 34
@@ -28,6 +28,8 @@
 #   mhc/test_mhc.py: 60
 #   mhc/test_mhc_baseline.py: 2
 #   mixed_triton_tilelang/test_mixed_deployment.py: 7
+#   mla/test_mla.py: 40
+#   mla/test_mla_baseline.py: 10
 #   qsa/test_qsa.py: 35
 #   qsa/test_qsa_baseline.py: 12
 #   rmsnorm/test_rmsnorm.py: 45
@@ -556,6 +558,56 @@ mixed_triton_tilelang/test_mixed_deployment.py::test_same_process_triton_then_ti
 mixed_triton_tilelang/test_mixed_deployment.py::test_same_process_interleaved
 mixed_triton_tilelang/test_mixed_deployment.py::test_cross_process_sequential
 mixed_triton_tilelang/test_mixed_deployment.py::test_cross_process_concurrent
+mla/test_mla.py::test_case_configs_satisfy_kernel_constraints
+mla/test_mla.py::test_mla_prefill_correctness[mla_prefill_sq1_kv2048_t2048]
+mla/test_mla.py::test_mla_prefill_correctness[mla_prefill_sq8_kv4096_t2048_sink]
+mla/test_mla.py::test_mla_prefill_correctness[mla_prefill_sq64_kv8192_t4096]
+mla/test_mla.py::test_mla_prefill_correctness[mla_prefill_sq512_kv65536_t4096_sink]
+mla/test_mla.py::test_mla_prefill_correctness[mla_prefill_sq1024_kv8192_t8192]
+mla/test_mla.py::test_mla_prefill_correctness[mla_prefill_sq128_kv1048576_t2048]
+mla/test_mla.py::test_mla_prefill_correctness[mla_prefill_sq1024_kv2048_t2048]
+mla/test_mla.py::test_mla_prefill_variable_lengths
+mla/test_mla.py::test_mla_prefill_all_invalid
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b1_t2048_tok65536_p64]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b2_t2048_tok131072_p64_sink]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b4_t4096_tok262144_p64_int8]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b4_t4096_tok262144_p64]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b8_t8192_tok524288_p64_sink]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b8_t2048_tok131072_p64]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b32_t8192_tok65536_p64]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b128_t4096_tok65536_p64]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b128_t2048_tok16384_p64]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b1_t8192_tok524288_p64_float8_e4m3fn]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b2_t2048_tok65536_p8]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b2_t2048_tok65536_p64_ex512_fp8]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b2_t2048_tok65536_p64_ex512_fp4]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b1_t8192_tok524288_p64]
+mla/test_mla.py::test_mla_decode_correctness[mla_decode_b8_t8192_tok524288_p64]
+mla/test_mla.py::test_mla_decode_variable_lengths
+mla/test_mla.py::test_mla_decode_all_invalid
+mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq1_kv2048_t2048]
+mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq1024_kv8192_t8192]
+mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq1024_kv2048_t2048]
+mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq4096_kv65536_t4096]
+mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq16384_kv262144_t8192]
+mla/test_mla.py::test_mla_prefill_perf[mla_prefill_sq65536_kv1048576_t2048]
+mla/test_mla.py::test_mla_decode_perf[mla_decode_b4_t4096_tok262144_p64]
+mla/test_mla.py::test_mla_decode_perf[mla_decode_b8_t2048_tok131072_p64]
+mla/test_mla.py::test_mla_decode_perf[mla_decode_b32_t8192_tok65536_p64]
+mla/test_mla.py::test_mla_decode_perf[mla_decode_b128_t4096_tok65536_p64]
+mla/test_mla.py::test_mla_decode_perf[mla_decode_b128_t2048_tok16384_p64]
+mla/test_mla.py::test_mla_decode_perf[mla_decode_b1_t8192_tok524288_p64]
+mla/test_mla.py::test_mla_decode_perf[mla_decode_b8_t8192_tok524288_p64]
+mla/test_mla_baseline.py::test_mla_prefill_perf_vs_ops[mla_pf_b1_kv2048_t2048]
+mla/test_mla_baseline.py::test_mla_prefill_perf_vs_ops[mla_pf_b1024_kv8192_t8192]
+mla/test_mla_baseline.py::test_mla_prefill_perf_vs_ops[mla_pf_b4096_kv65536_t4096]
+mla/test_mla_baseline.py::test_mla_prefill_perf_vs_ops[mla_pf_b16384_kv262144_t8192]
+mla/test_mla_baseline.py::test_mla_prefill_perf_vs_ops[mla_pf_b65536_kv1048576_t2048]
+mla/test_mla_baseline.py::test_mla_decode_perf_vs_ops[mla_dc_b1_t8192_tok524288_p64]
+mla/test_mla_baseline.py::test_mla_decode_perf_vs_ops[mla_dc_b4_t4096_tok262144_p64]
+mla/test_mla_baseline.py::test_mla_decode_perf_vs_ops[mla_dc_b8_t2048_tok131072_p64]
+mla/test_mla_baseline.py::test_mla_decode_perf_vs_ops[mla_dc_b32_t8192_tok65536_p64]
+mla/test_mla_baseline.py::test_mla_decode_perf_vs_ops[mla_dc_b128_t2048_tok16384_p64]
 qsa/test_qsa.py::test_case_configs_satisfy_kernel_constraints
 qsa/test_qsa.py::test_qsa_kernel_contract[qsa_t1_kv4]
 qsa/test_qsa.py::test_qsa_kernel_contract[qsa_t3_kv8]

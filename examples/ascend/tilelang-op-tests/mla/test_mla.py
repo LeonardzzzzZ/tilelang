@@ -2,8 +2,10 @@
 """MLA (Sparse Multi-head Latent Attention) 算子 pytest 测试脚本 (自包含, 不依赖原测试工程).
 
 来源参考 (HelloWorld07-7/tilelang-asc, commit 570722d, examples/ascend/mla):
-    - prefill kernel: prefill.py (逐字复制, ~84KB)
-    - decode kernel:  decode.py (逐字复制, ~87KB)
+    - prefill kernel: mla_prefill.py (原名 prefill.py, 逐字复制, ~84KB; 加 mla_ 前缀
+      防与 lightning_indexer/prefill.py 在 sys.modules 同名阴影)
+    - decode kernel:  mla_decode.py (原名 decode.py, 逐字复制, ~87KB; 加 mla_ 前缀
+      防与 lightning_indexer/decode.py 在 sys.modules 同名阴影)
     - 输入/参考:      _example_inputs.py / example_prefill.py / example_decode.py
     - 正确性用例:     test_prefill.py / test_decode.py
     仓库地址: https://github.com/HelloWorld07-7/tilelang-asc/tree/570722dbc588f2584ec632b6915cbc57132c69b4/examples/ascend/mla
@@ -86,8 +88,8 @@ try:
         make_extra_inputs,
         reference_decode,
     )
-    from prefill import flash_mla_sparse_fwd
-    from decode import flash_mla_with_kvcache, get_mla_metadata
+    from mla_prefill import flash_mla_sparse_fwd
+    from mla_decode import flash_mla_with_kvcache, get_mla_metadata
 except ImportError as exc:  # pragma: no cover
     pytest.skip(f"缺少运行依赖 (tilelang / torch): {exc}", allow_module_level=True)
 

@@ -7,10 +7,10 @@ import torch
 
 if __package__:
     from ._example_inputs import add_sink_options, load_sink, make_sink, make_topk_length
-    from .decode import flash_mla_with_kvcache, get_mla_metadata
+    from .mla_decode import flash_mla_with_kvcache, get_mla_metadata
 else:
     from _example_inputs import add_sink_options, load_sink, make_sink, make_topk_length
-    from decode import flash_mla_with_kvcache, get_mla_metadata
+    from mla_decode import flash_mla_with_kvcache, get_mla_metadata
 
 NUM_HEADS, HEAD_DIM = 64, 512
 SM_SCALE = 1.0 / math.sqrt(HEAD_DIM)
