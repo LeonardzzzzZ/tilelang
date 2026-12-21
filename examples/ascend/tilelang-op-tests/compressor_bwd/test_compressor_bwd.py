@@ -26,9 +26,7 @@
 运行方式
     pytest compressor_bwd/test_compressor_bwd.py -v -s
     pytest compressor_bwd/test_compressor_bwd.py -v -k "not perf"
-    COMPRESSOR_BWD_LARGE=1 pytest compressor_bwd/test_compressor_bwd.py -v -s
-        # 仅控制大 T 精度用例 (CPU golden 较慢)
-    # 9 个 perf 点 (含 t32768/t131072) 默认全部运行, 不再受环境变量控制。
+    # 全部精度/性能用例 (含大 T 精度与大 T perf) 默认运行, 无 LARGE 环境变量门控。
 """
 
 import os
@@ -62,7 +60,6 @@ _OUTPUTS = ("d_x", "d_wkv", "d_wgate", "d_ape")
 
 PERF_WARMUP = 10
 PERF_REPEAT = 50
-_IS_LARGE = os.environ.get("COMPRESSOR_BWD_LARGE", os.environ.get("TILELANG_COMPRESSOR_LARGE_TESTS")) == "1"
 
 # ---------------------------------------------------------------------------
 # 1. 用例表
@@ -99,13 +96,13 @@ BWD_CASES = [
     dict(label="cube-blocks-3", batch=1, seq=512, hidden=256, head_dim=512, r=4, c=1, cube_blocks=3),
     dict(label="zero-m", lengths=[2, 3], hidden=4096, head_dim=512, r=4, c=2, compact=True,
          expect_zero=True),
-    # ---- 大精度 (opt-in; CPU golden GEMM 较慢) ----
-    dict(label="large-c4a-t8192", batch=1, seq=8192, hidden=4096, head_dim=512, r=4, c=2, large=True),
-    dict(label="large-c4li-t8192", batch=1, seq=8192, hidden=4096, head_dim=128, r=4, c=2, large=True),
-    dict(label="large-c128a-t8192", batch=1, seq=8192, hidden=4096, head_dim=512, r=128, c=1, large=True),
-    dict(label="large-pro-c4a-t8192", batch=1, seq=8192, hidden=7168, head_dim=512, r=4, c=2, large=True),
+    # ---- 大精度 (默认运行; CPU golden GEMM 较慢) ----
+    dict(label="large-c4a-t8192", batch=1, seq=8192, hidden=4096, head_dim=512, r=4, c=2),
+    dict(label="large-c4li-t8192", batch=1, seq=8192, hidden=4096, head_dim=128, r=4, c=2),
+    dict(label="large-c128a-t8192", batch=1, seq=8192, hidden=4096, head_dim=512, r=128, c=1),
+    dict(label="large-pro-c4a-t8192", batch=1, seq=8192, hidden=7168, head_dim=512, r=4, c=2),
     dict(label="large-c4a-t8196-tail", batch=1, seq=8196, hidden=4096, head_dim=512, r=4, c=2,
-         d_cmp_dtype=torch.float32, large=True),
+         d_cmp_dtype=torch.float32),
     # ---- 性能 (无需 CPU golden, device 侧生成保存的窗口张量) ----
     dict(label="perf-flash-c4a-t2048", batch=1, seq=2048, hidden=4096, head_dim=512, r=4, c=2, perf=True),
     dict(label="perf-flash-c4a-t8192", batch=1, seq=8192, hidden=4096, head_dim=512, r=4, c=2, perf=True),
@@ -117,9 +114,9 @@ BWD_CASES = [
     dict(label="perf-packed-n4-t8192", lengths=[2047, 1, 2048, 4096], hidden=4096, head_dim=512,
          r=4, c=2, compact=True, perf=True),
     dict(label="perf-flash-c4a-t32768", batch=1, seq=32768, hidden=4096, head_dim=512, r=4, c=2,
-         perf=True, large=True),
+         perf=True),
     dict(label="perf-flash-c4li-t131072", batch=1, seq=131072, hidden=4096, head_dim=128, r=4, c=2,
-         perf=True, large=True),
+         perf=True),
 ]
 
 
@@ -296,8 +293,6 @@ CORRECTNESS_CASES = [c for c in BWD_CASES if not c.get("perf")]
 
 @pytest.mark.parametrize("cfg", CORRECTNESS_CASES, ids=[_case_id(c) for c in CORRECTNESS_CASES])
 def test_compressor_bwd_correctness(cfg, npu_device):
-    if cfg.get("large") and not _IS_LARGE:
-        pytest.skip("设置 COMPRESSOR_BWD_LARGE=1 启用大 T 精度用例 (CPU golden 较慢)")
     validate_case_cfg(cfg)
     dtype = cfg.get("dtype", torch.bfloat16)
     lengths = cfg.get("lengths")

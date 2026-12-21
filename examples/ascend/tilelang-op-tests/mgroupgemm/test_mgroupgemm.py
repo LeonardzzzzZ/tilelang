@@ -29,8 +29,7 @@
     pytest mgroupgemm/test_mgroupgemm.py -v -s
     pytest mgroupgemm/test_mgroupgemm.py -v -k "not perf"
     # 6 个 perf 点 (含 m64k-g64 大规模) 默认全部运行, 无环境变量门控;
-    # MGEMM_LARGE=1 仅用于 baseline 的 m64k 对标点 (test_mgroupgemm_baseline.py)。
-    MGEMM_LARGE=1 pytest mgroupgemm/test_mgroupgemm_baseline.py -v -s
+    # baseline (test_mgroupgemm_baseline.py) 同样默认包含全部 6 点。
 """
 
 import os
@@ -98,8 +97,7 @@ PERF_CASES = [
     dict(label="bf16-m32k-g8", ends=[4096 * i for i in range(1, 9)], N=N_DEF, K=K_DEF),
     dict(label="fp8-m8k-g8", ends=[1024 * i for i in range(1, 9)], N=N_DEF, K=K_DEF, fp8=True),
     dict(label="fp8-m32k-g8", ends=[4096 * i for i in range(1, 9)], N=N_DEF, K=K_DEF, fp8=True),
-    dict(label="bf16-m64k-g64", ends=[1024 * i for i in range(1, 65)], N=N_DEF, K=K_DEF,
-         large=True),
+    dict(label="bf16-m64k-g64", ends=[1024 * i for i in range(1, 65)], N=N_DEF, K=K_DEF),
     dict(label="fp8-m1024-g1", ends=[1024], N=N_DEF, K=K_DEF, fp8=True),
 ]
 

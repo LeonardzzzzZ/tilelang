@@ -58,7 +58,7 @@ try:
 except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 
-_BASELINE_CASES = [c for c in PERF_CASES if not c.get("large")]
+_BASELINE_CASES = PERF_CASES   # 与主测试 perf 表同集 (含 t32768/t131072 大点)
 _NAMESPACE = "cann_ops_transformer"
 # 候选 op 名 (公开 wrapper 在前); 命中公开名时由 _select_grad_operator 尝试绑实际内部算子
 _OP_CANDIDATES = ("compressor_grad", "compressor_backward", "compressor_bwd",

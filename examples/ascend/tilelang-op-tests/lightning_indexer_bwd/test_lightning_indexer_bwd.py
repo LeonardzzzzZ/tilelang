@@ -24,10 +24,9 @@
 运行方式
     pytest lightning_indexer_bwd/test_lightning_indexer_bwd.py -v -s
     pytest lightning_indexer_bwd/test_lightning_indexer_bwd.py -v -k "not perf"
-    LIBWD_LARGE=1 pytest lightning_indexer_bwd/test_lightning_indexer_bwd.py -v -s
-        # 仅控制大 shape 精度用例 (CPU 参考较慢)
     LIBWD_COMPILE_AUDIT=1 pytest lightning_indexer_bwd/test_lightning_indexer_bwd.py -v -s
-    # 8 个 perf 点 (含 64k/1M/batch128 规格上界) 默认全部运行, 不再受环境变量控制。
+    # 全部精度/性能用例 (含大 shape 精度与 64k/1M/batch128 规格上界 perf)
+    # 默认运行, 无 LARGE 环境变量门控。
 """
 
 import math
@@ -77,7 +76,6 @@ PATTERNS = ("random_sorted", "random", "causal_random_sorted", "topk_realistic")
 
 PERF_WARMUP = 10
 PERF_REPEAT = 50
-_IS_LARGE = os.environ.get("LIBWD_LARGE") == "1"
 
 
 def _cores() -> int:
@@ -107,7 +105,7 @@ BWD_CASES = [
     dict(label="scale-1e-4", B=1, Sq=32, Sk=512, pattern="random_sorted", scale=1e-4),
     dict(label="scale-1e4", B=1, Sq=32, Sk=512, pattern="random_sorted", scale=1e4),
     dict(label="large-causal-8k", B=1, Sq=8192, Sk=8192,
-         pattern="causal_random_sorted", analytical=True, large=True),
+         pattern="causal_random_sorted", analytical=True),
 ]
 
 PERF_CASES = [
@@ -118,9 +116,9 @@ PERF_CASES = [
     dict(label="b1-q32k-k16k", B=1, Sq=32768, Sk=16384,
          pattern="random_sorted"),                     # run.py 基准 shape
     dict(label="b4-q8k-k8k-realistic", B=4, Sq=8192, Sk=8192, pattern="topk_realistic"),
-    dict(label="b1-q64k-k64k", B=1, Sq=65536, Sk=65536, pattern="random_sorted", large=True),
-    dict(label="b1-q1k-k1M", B=1, Sq=1024, Sk=1048576, pattern="random_sorted", large=True),
-    dict(label="b128-q1k-k8k", B=128, Sq=1024, Sk=8192, pattern="random_sorted", large=True),
+    dict(label="b1-q64k-k64k", B=1, Sq=65536, Sk=65536, pattern="random_sorted"),
+    dict(label="b1-q1k-k1M", B=1, Sq=1024, Sk=1048576, pattern="random_sorted"),
+    dict(label="b128-q1k-k8k", B=128, Sq=1024, Sk=8192, pattern="random_sorted"),
 ]
 
 
@@ -335,8 +333,6 @@ def test_ascend_compile_and_codegen_audit():
 
 @pytest.mark.parametrize("cfg", BWD_CASES, ids=[_case_id(c) for c in BWD_CASES])
 def test_lightning_indexer_bwd_correctness(cfg, npu_device):
-    if cfg.get("large") and not _IS_LARGE:
-        pytest.skip("设置 LIBWD_LARGE=1 启用大 shape 精度用例 (CPU 参考较慢)")
     validate_case_cfg(cfg)
     scale = cfg.get("scale", 1.0 / math.sqrt(STATIC_D))
     q, k, w, idx, dI = _make_inputs(cfg)

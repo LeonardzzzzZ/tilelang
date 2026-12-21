@@ -27,7 +27,6 @@
 运行方式
     pytest compressor_fwd/test_compressor_fwd.py -v -s
     pytest compressor_fwd/test_compressor_fwd.py -v -k "not perf"
-    COMPRESSOR_LARGE=1 pytest compressor_fwd/test_compressor_fwd.py -v -s
 """
 
 import os
@@ -125,14 +124,13 @@ FWD_CASES = [
          lengths=[128, 128, 128, 128], past=[0, 0, 0, 0], perf=True),
     dict(label="perf-h4096-d512-r128-t512-n1", H=4096, D=512, r=128, c=1,
          lengths=[512], past=[0], perf=True),
-    # ---- 大精度 (opt-in: CPU golden 重放较慢) ----
+    # ---- 大精度 (默认运行; CPU golden 重放较慢) ----
     dict(label="large-c4a-t2048", H=4096, D=512, r=4, c=2, lengths=[2048],
-         past=[0], large=True),
+         past=[0]),
     dict(label="large-pro-c4li-t2048", H=7168, D=128, r=4, c=2, lengths=[2048],
-         past=[0], large=True),
+         past=[0]),
 ]
 
-_IS_LARGE = os.environ.get("COMPRESSOR_LARGE") == "1"
 CORRECTNESS_CASES = [c for c in FWD_CASES if not c.get("perf")]
 
 
@@ -271,8 +269,6 @@ def test_golden_poison_detection():
 @pytest.mark.parametrize("cfg", CORRECTNESS_CASES, ids=[_case_id(c) for c in CORRECTNESS_CASES])
 def test_compressor_fwd_correctness(cfg, npu_device):
     """compressor_fwd 五输出 vs official_golden (1e-3 逐元素 + 元数据精确 + 保留位逐位)."""
-    if cfg.get("large") and not _IS_LARGE:
-        pytest.skip("设置 COMPRESSOR_LARGE=1 启用大 T 精度用例 (CPU golden 较慢)")
     validate_case_cfg(cfg)
     case, cpu_inputs = _cpu_inputs(cfg, cfg.get("seed", 20260808))
     dev_inputs = tuple(t.npu() for t in cpu_inputs)

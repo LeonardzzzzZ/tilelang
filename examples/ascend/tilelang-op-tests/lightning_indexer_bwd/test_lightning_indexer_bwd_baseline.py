@@ -48,7 +48,7 @@ try:
 except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 
-_BASELINE_CASES = [c for c in PERF_CASES if not c.get("large")]
+_BASELINE_CASES = list(PERF_CASES)   # 与主测试 perf 表同集 (含 64k/1M/batch128 上界)
 # 暂时移除 b1-q16k-k16k-causal: native aclnnSparseLightningIndexerKLLossGrad 在该
 # 场景设备端崩溃 (507015, 已验证 metadata 正常、失败钉死在 native 主算子同步点),
 # 且粘性地毒化整进程流。待算子方修复/根因定位后再放回。

@@ -122,7 +122,7 @@ M3_CASES = [
          dtype="bfloat16", layout="NHD"),
     dict(label="fp16-HND", queries=[96, 16], kvls=[256, 129], topk=16,
          dtype="float16", layout="HND"),
-    # ---- 性能 (上游 14 spec + 规格上界 LARGE) ----
+    # ---- 性能 (上游 14 spec + 规格上界) ----
     dict(label="B1-Q1024-KV1024-T16-bfloat16-NHD", queries=[1024], kvls=[1024],
          topk=16, dtype="bfloat16", layout="NHD", perf=True),
     dict(label="B1-Q1024-KV1024-T16-float8_e4m3fn-NHD", queries=[1024], kvls=[1024],
@@ -346,7 +346,7 @@ def test_fp8_native_vs_bf16cast(npu_device):
 
 
 # ---------------------------------------------------------------------------
-# 5. 性能 (上游 14 spec + LARGE 上界; launch 含 compact 调度 kernel)
+# 5. 性能 (上游 14 spec + 规格上界; launch 含 compact 调度 kernel)
 # ---------------------------------------------------------------------------
 
 PERF_CASES = [c for c in M3_CASES if c.get("perf")]

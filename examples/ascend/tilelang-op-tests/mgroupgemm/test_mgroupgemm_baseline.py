@@ -41,7 +41,7 @@ try:
 except ImportError as exc:
     pytest.skip(f"缺少运行依赖: {exc}", allow_module_level=True)
 
-_BASELINE_CASES = PERF_CASES   # 与主测试 perf 表同集 (bf16×2 + fp8×2 + m1024 + large×1)
+_BASELINE_CASES = PERF_CASES   # 与主测试 perf 表同集 (bf16×2 + fp8×2 + m1024 + m64k)
 _SCAN_WORDS = ("grouped", "matmul", "mc2")
 
 
@@ -207,8 +207,6 @@ def _as_matrix(out, m_total, N):
 def test_mgroupgemm_perf_vs_grouped_matmul(cfg, npu_device, native_entry):
     """tilelang m_grouped_bf16_gemm_nt vs aclnnGroupedMatmulV5 (M 轴分组同数据)."""
     tag = f"mgbl_{cfg['label']}"
-    if cfg.get("large") and os.environ.get("MGEMM_LARGE") != "1":
-        pytest.skip("设置 MGEMM_LARGE=1 启用 m64k 大点对标")
     fp8 = bool(cfg.get("fp8", False))
     built = _build_grouped(cfg, fp8=fp8)
     m_alloc, N, K = built["m_alloc"], built["N"], built["K"]

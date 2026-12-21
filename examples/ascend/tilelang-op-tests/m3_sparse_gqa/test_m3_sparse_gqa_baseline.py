@@ -25,7 +25,7 @@ native op 调用序 (opst NPU test 实测):
     pytest m3_sparse_gqa/test_m3_sparse_gqa_baseline.py -v -s
     M3GQA_OPS_BASELINE=0 pytest ...            # 强制跳过
     M3GQA_OPS_INNER_PRECISE=0 pytest ...       # 换 native 精度档 (默认 4)
-    M3GQA_LARGE=1 pytest ...                   # 含 4k/8k 大场景
+    # 7 条对标点 (含 4k/8k 大场景) 默认全部运行, 无 LARGE 环境变量门控。
 """
 
 import os
@@ -59,10 +59,8 @@ BASELINE_CASES = [
     dict(label="B8-Q1024-KV1024-T16-bfloat16-NHD", batch=8, q=1024, kv=1024, topk=16),
     dict(label="B8-Q1024-KV4096-T16-bfloat16-NHD", batch=8, q=1024, kv=4096, topk=16),
     dict(label="B16-Q512-KV4096-T16-bfloat16-NHD", batch=16, q=512, kv=4096, topk=16),
-    dict(label="B1-Q4096-KV4096-T16-bfloat16-NHD", batch=1, q=4096, kv=4096, topk=16,
-         large=True),
-    dict(label="B1-Q8192-KV8192-T16-bfloat16-NHD", batch=1, q=8192, kv=8192, topk=16,
-         large=True),
+    dict(label="B1-Q4096-KV4096-T16-bfloat16-NHD", batch=1, q=4096, kv=4096, topk=16),
+    dict(label="B1-Q8192-KV8192-T16-bfloat16-NHD", batch=1, q=8192, kv=8192, topk=16),
 ]
 
 
@@ -133,8 +131,6 @@ def _tilelang_inputs(data):
                          ids=[f"m3bl_{c['label']}" for c in BASELINE_CASES])
 def test_m3_sparse_gqa_perf_vs_ascendc(cfg, npu_device, native_binding):
     """tilelang m3 prefill vs AscendC minimax_sparse_attention_split_kv (同一场景)."""
-    if cfg.get("large") and os.environ.get("M3GQA_LARGE") != "1":
-        pytest.skip("设置 M3GQA_LARGE=1 启用 4k/8k 大场景对标")
     tag = f"m3bl_{cfg['label']}"
     batch, q, kv, topk = cfg["batch"], cfg["q"], cfg["kv"], cfg["topk"]
     data = make_case(batch, [q] * batch, [kv] * batch, 32, 2, 128, PAGE, topk, seed=42)
